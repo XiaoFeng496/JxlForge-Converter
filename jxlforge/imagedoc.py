@@ -112,6 +112,48 @@ def tiff_bit_info(path):
 
 
 _JXL_BITS_CACHE = {}
+_AVIF_BITS_CACHE = {}
+
+
+def avif_bit_depth(path):
+    """从 AVIF 的 ISOBMFF ``pixi`` 盒解析每通道位深（8/10/12）；失败返回 None。
+
+    ``pixi`` FullBox 体：version(1)+flags(3)+num_channels(1)+bits_per_channel(N)。
+    Pillow 只能按 8bit 解 AVIF，高位深探测必须读容器头。
+    """
+    try:
+        key = (os.path.abspath(path), os.path.getmtime(path))
+    except OSError:
+        return None
+    if key in _AVIF_BITS_CACHE:
+        return _AVIF_BITS_CACHE[key]
+    bits_found = None
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(2 * 1024 * 1024)
+    except OSError:
+        head = b""
+    pos = 0
+    import struct as _struct
+    while True:
+        idx = head.find(b"pixi", pos)
+        if idx < 0:
+            break
+        try:
+            if idx >= 4:
+                box_size = _struct.unpack(">I", head[idx - 4:idx])[0]
+                body = head[idx + 4: idx - 4 + box_size]
+                n = body[4]
+                if 1 <= n <= 4 and len(body) >= 5 + n:
+                    bits = list(body[5:5 + n])
+                    if bits and all(b in (8, 10, 12, 16) for b in bits):
+                        bits_found = max(bits)
+                        break
+        except Exception:
+            pass
+        pos = idx + 4
+    _AVIF_BITS_CACHE[key] = bits_found
+    return bits_found
 
 
 def _probe_jxl_bit_depth(path):
@@ -159,6 +201,11 @@ def probe_bit_depth(path):
         if info and info[0] >= 16:
             return "16-bit"
         return None
+    if ext == ".avif":
+        bits = avif_bit_depth(path)
+        if bits and bits > 8:
+            return "%d-bit" % bits
+        return None
     try:
         with Image.open(path) as im:
             return processor.is_high_bit_depth(im)
@@ -183,6 +230,13 @@ def can_preserve_high_depth(path):
         # Pillow 对灰度 I;16 本身精确；彩色 16bit 需无压缩/Deflate 直读
         comp = info[2]
         return comp in (1, 8, 32946) or _is_pillow_i16(path)
+    if ext == ".avif":
+        # 高位深 AVIF 必须靠 libavif 的 avifdec -d 16 解出 16bit PNG
+        try:
+            from .backends import avif_cli
+            return avif_cli.find_tool("avifdec") is not None
+        except Exception:
+            return False
     try:
         with Image.open(path) as im:
             return im.mode in ("I;16", "I;16B", "I;16L", "I;16N", "I", "F")
@@ -537,6 +591,14 @@ def load_high_depth_doc(src, tmp_files, decode_fn, encode_png_to_jxl_fn=None):
         arr, maxval = read_pam(pam_path)
         data = arr.astype(np.float32) / float(maxval or 65535)
         return ImageDoc(data, icc_profile=icc_profile, png_color_chunks=chunks, bit_depth=16)
+
+    if ext == ".avif":
+        from .backends import avif_cli
+        tmp_png = _mk(".png")
+        ok_a, msg_a = avif_cli.decode(src, tmp_png, depth=16)
+        if not ok_a:
+            raise UnsupportedHighDepthError(i18n.t("avifdec 解码失败：%s") % msg_a)
+        return load_high_depth_doc(tmp_png, tmp_files, decode_fn, encode_png_to_jxl_fn)
 
     if ext in (".tif", ".tiff"):
         info = tiff_bit_info(src)

@@ -4,12 +4,12 @@
 覆盖：
   * discard_if_larger_check 控件存在、默认未勾选、文案正确；
   * 持久化往返：勾选/取消各存一次、新建实例恢复一致；
-  * 输出格式联动：JXL 时启用、PNG/JPEG 时自动置灰禁用（仅 JXL 适用）；
+  * 输出格式联动：对所有输出格式（JXL / PNG / JPEG / WebP / AVIF / BMP）恒启用；
   * ConvertWorker 参数透传：discard_if_larger 正确进入 worker；
   * _process_job 集成（mock _encode_source 成功，输出文件预创建为既定字节数）：
       - JXL 输出且更大 → 丢弃输出、保留原文件、discarded=True、ok=True；
       - JXL 输出且更小 → 保留输出、discarded=False；
-      - PNG 输出且更大 → 不丢弃（选项对非 JXL 输出无效）、discarded=False；
+      - 非 JXL（PNG/JPEG/WebP/AVIF/BMP）输出且更大 → 同样丢弃、保留原文件；
   * 与「删除原文件」联动：丢弃时源不被登记（不删源）；保留时源被登记（将移回收站）。
 """
 import os
@@ -81,17 +81,14 @@ w3._save_jxl_output()
 w4 = fresh_window()
 check("持久化：取消恢复", not w4.discard_if_larger_check.isChecked())
 
-# 3) 输出格式联动：JXL 启用、PNG/JPEG 置灰
+# 3) 输出格式联动：对所有输出格式恒启用
 w5 = fresh_window()
-w5.format_combo.setCurrentText("PNG (*.png)")
-_pump()
-check("PNG 输出时复选框禁用", not w5.discard_if_larger_check.isEnabled())
-w5.format_combo.setCurrentText("JPEG (*.jpg)")
-_pump()
-check("JPEG 输出时复选框禁用", not w5.discard_if_larger_check.isEnabled())
-w5.format_combo.setCurrentText("JPEG XL (*.jxl)")
-_pump()
-check("JXL 输出时复选框启用", w5.discard_if_larger_check.isEnabled())
+for _fmt in ("PNG (*.png)", "JPEG (*.jpg)", "WebP (*.webp)",
+             "AVIF (*.avif)", "BMP (*.bmp)", "JPEG XL (*.jxl)"):
+    w5.format_combo.setCurrentText(_fmt)
+    _pump()
+    check("%s 输出时复选框启用" % _fmt.split()[0],
+          w5.discard_if_larger_check.isEnabled())
 
 # 4) worker 参数透传
 wk = ConvertWorker([], [], discard_if_larger=True)
@@ -153,11 +150,13 @@ ok, message, tag, in_size, out_size, stopped, discarded, _warnings = res
 check("JXL 更小：discarded=False", discarded is False)
 check("JXL 更小：输出文件保留", os.path.exists(dst))
 
-# 7) PNG 输出且更大 → 不丢弃（选项对非 JXL 无效）
-src, dst, res, wk = run_job(100, 200, out_fmt="png", discard=True)
-ok, message, tag, in_size, out_size, stopped, discarded, _warnings = res
-check("PNG 更大：discarded=False（非 JXL 不适用）", discarded is False)
-check("PNG 更大：输出文件保留", os.path.exists(dst))
+# 7) 非 JXL 输出且更大 → 同样丢弃（对全部输出格式生效）
+for _fmt in ("png", "jpg", "webp", "avif", "bmp"):
+    src, dst, res, wk = run_job(100, 200, out_fmt=_fmt, discard=True)
+    ok, message, tag, in_size, out_size, stopped, discarded, _warnings = res
+    check("%s 更大：discarded=True" % _fmt, discarded is True)
+    check("%s 更大：输出文件已删除" % _fmt, not os.path.exists(dst))
+    check("%s 更大：原文件保留" % _fmt, os.path.exists(src))
 
 # 8) 与「删除原文件」联动
 # 8a) 丢弃时：源不被登记（不删源）

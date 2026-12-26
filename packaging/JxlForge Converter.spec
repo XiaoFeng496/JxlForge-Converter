@@ -11,6 +11,13 @@ REPO = os.path.normpath(os.path.join(SPECPATH, '..'))
 I18N_DIR = os.path.join(REPO, 'jxlforge', 'i18n')
 # 打包入口：与 spec 同目录的 _launch_app.py（真实常驻启动序列，run() 支持 --selftest）
 ENTRY = os.path.join(SPECPATH, '_launch_app.py')
+# 随包白名单 CLI 工具目录（由 packaging/stage_tools.py 构建前收集）：
+# cjxl/djxl/jxlinfo + cjpegli/djpegli + cwebp/dwebp + avifenc/avifdec + VCRUNTIME140(.1).dll。
+# 运行时 jxlforge/backends/tools.py 会优先在 <bundle>/_internal/jxlforge/bin 查找。
+VENDOR_BIN = os.path.join(SPECPATH, 'vendor_bin')
+if not os.path.isdir(VENDOR_BIN) or not os.listdir(VENDOR_BIN):
+    raise SystemExit(
+        '缺少随包工具目录 %s：请先运行 python packaging/stage_tools.py' % VENDOR_BIN)
 
 
 # 可省运行期二进制（实测可删，不影响功能）：
@@ -64,6 +71,8 @@ a = Analysis(
     binaries=[],
     datas=[
         (I18N_DIR, 'jxlforge/i18n'),
+        # 随包 CLI 工具（自带优先，PATH 兜底）：落到 _internal/jxlforge/bin/
+        (VENDOR_BIN, 'jxlforge/bin'),
         # HEIC 解码能力自检资源：随包落入 <bundle>/jxlforge/test_assets/，
         # 让冻结版 --selftest 能验证 HEIC 解码链（libheif+libde265）确实可用。
         (os.path.join(REPO, 'tools', 'test_assets'), 'jxlforge/test_assets'),

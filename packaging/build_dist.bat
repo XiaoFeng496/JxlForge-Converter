@@ -62,6 +62,14 @@ if exist "%DIST%" (
 
 cd /d "%REPO%"
 echo.
+echo [STAGE] Collecting bundled CLI tools (jpegli / libwebp / libavif / libjxl)...
+echo [%date% %time%] stage tools >> "%LOG%"
+"%PY%" "%~dp0stage_tools.py" --dest "%~dp0vendor_bin"
+set "RC=%ERRORLEVEL%"
+echo [%date% %time%] stage_tools rc=%RC% >> "%LOG%"
+if %RC% NEQ 0 goto :stage_fail
+
+echo.
 echo [BUILD] Running PyInstaller ... this takes about 1 minute.
 echo         The lines below are LIVE build output -- a blank pause is normal, not stuck.
 echo [%date% %time%] starting PyInstaller ... >> "%LOG%"
@@ -132,6 +140,14 @@ echo [FAIL] No usable Python interpreter found.
 echo        Expected E:/Python/Python312/python.exe, or py/python on PATH.
 echo        Install Python 3.10+ with PyInstaller, then retry.
 echo [%date% %time%] [FAIL] no interpreter resolved >> "%LOG%"
+set "RC=1"
+goto :halt
+
+:stage_fail
+echo.
+echo [FAIL] Bundled CLI tool staging failed (missing required .exe).
+echo        See the missing-tool list above and stage_tools.py.
+echo [%date% %time%] [FAIL] stage tools >> "%LOG%"
 set "RC=1"
 goto :halt
 

@@ -29,6 +29,10 @@ packaging/build_dist.log
 packaging/build_dist_zh.log
 packaging/build_dist.log.tmp
 
+# ===== 随包白名单工具暂存目录（由 packaging/stage_tools.py 生成，勿提交） =====
+packaging/vendor_bin/
+jxlforge/bin/
+
 # ===== 虚拟环境 =====
 venv/
 .venv/

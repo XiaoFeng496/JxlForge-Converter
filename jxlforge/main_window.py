@@ -56,6 +56,7 @@ from . import power
 from . import imagedoc
 from . import pipeline
 from . import i18n
+from .backends import avif_cli, jpegli_cli, webp_cli
 from . import no_flicker_combo
 from . import combo_switch
 
@@ -3024,6 +3025,170 @@ _ADVANCED_SCHEMA = [
      "tip": "--codestream_level 0–10：码流兼容等级，越高支持越新特性。"},
 ]
 
+# ---- 各输出格式的高级参数（随输出格式自动切换；控件全部默认不勾选）----
+_ADVANCED_SCHEMA_JPG = [
+    {"key": "chroma_subsampling", "label": "色度采样 (--chroma_subsampling)",
+     "kind": "choice", "default": "",
+     "choices": [("", "自动"), ("444", "444 (4:4:4)"), ("440", "440"),
+                 ("422", "422 (4:2:2)"), ("420", "420 (4:2:0)")],
+     "group": "JPEGLI 选项", "modes": ("lossy",),
+     "tip": "--chroma_subsampling：JPEG 色度下采样方式；自动由 JPEGLI 按图像决定。"},
+    {"key": "progressive_level", "label": "渐进扫描层数 (-p)",
+     "kind": "int", "default": 2, "min": 0, "max": 2,
+     "group": "JPEGLI 选项", "modes": ("lossy",),
+     "tip": "-p 0–2：渐进式 JPEG 的扫描层数（0=顺序编码，数值越大渐进越平滑）。"},
+    {"key": "fixed_code", "label": "禁用哈夫曼优化 (--fixed_code，需 -p 0)",
+     "kind": "switch", "default": False,
+     "group": "JPEGLI 选项", "modes": ("lossy",),
+     "tip": "关闭哈夫曼表优化；必须配合 -p 0（顺序编码），勾选后自动使用 -p 0。"},
+    {"key": "xyb", "label": "转换为 XYB 色彩空间 (--xyb)",
+     "kind": "switch", "default": False,
+     "group": "JPEGLI 选项", "modes": ("lossy",),
+     "tip": "--xyb：先将像素转换为 XYB 色彩空间再编码（JPEGLI 特性）。"},
+    {"key": "std_quant", "label": "标准量化表 (--std_quant)",
+     "kind": "switch", "default": False,
+     "group": "JPEGLI 选项", "modes": ("lossy",),
+     "tip": "--std_quant：使用 JPEG 标准 Annex K 量化表，而非 JPEGLI 自适应量化表。"},
+    {"key": "noadaptive_quantization", "label": "禁用自适应量化 (--noadaptive_quantization)",
+     "kind": "switch", "default": False,
+     "group": "JPEGLI 选项", "modes": ("lossy",),
+     "tip": "--noadaptive_quantization：关闭自适应量化。"},
+]
+
+_ADVANCED_SCHEMA_WEBP = [
+    {"key": "preset", "label": "编码预设 (-preset)",
+     "kind": "choice", "default": "default",
+     "choices": [("default", "默认 (default)"), ("photo", "照片 (photo)"),
+                 ("picture", "图片 (picture)"), ("drawing", "绘画 (drawing)"),
+                 ("icon", "图标 (icon)"), ("text", "文本 (text)")],
+     "group": "WebP 编码", "modes": ("lossy",),
+     "tip": "-preset：按场景预设一组压缩参数（必须最先应用，覆盖其它默认值）。"},
+    {"key": "target_size_kb", "label": "目标文件大小 (KB, -size)",
+     "kind": "int", "default": 128, "min": 1, "max": 1048576,
+     "group": "WebP 编码", "modes": ("lossy",),
+     "tip": "-size：目标文件大小（单位 KB）；cwebp 会朝该大小调节压缩，仅支持有损模式。"},
+    {"key": "metadata", "label": "元数据保留 (-metadata)",
+     "kind": "choice", "default": "all",
+     "choices": [("all", "全部 (all)"), ("none", "不保留 (none)"),
+                 ("exif", "Exif"), ("icc", "ICC"), ("xmp", "XMP")],
+     "group": "WebP 编码", "modes": ("lossy", "lossless"),
+     "tip": "-metadata：从输入复制的元数据项；默认保留全部（all）。"},
+    {"key": "alpha_q", "label": "透明度压缩质量 (-alpha_q)",
+     "kind": "int", "default": 100, "min": 0, "max": 100,
+     "group": "WebP 质量", "modes": ("lossy", "lossless"),
+     "tip": "-alpha_q 0–100：透明通道的压缩质量（100=最高质量）。"},
+    {"key": "sharp_yuv", "label": "高精度 RGB→YUV (-sharp_yuv)",
+     "kind": "switch", "default": False,
+     "group": "WebP 质量", "modes": ("lossy",),
+     "tip": "-sharp_yuv：使用更精确（也略慢）的 RGB→YUV 转换，改善文字/边缘彩色。"},
+    {"key": "filter_strength", "label": "滤波强度 (-f)",
+     "kind": "int", "default": 60, "min": 0, "max": 100,
+     "group": "WebP 质量", "modes": ("lossy",),
+     "tip": "-f 0–100：循环滤波强度，越高越平滑（默认 60）。"},
+    {"key": "sharpness", "label": "滤镜锐度 (-sharpness)",
+     "kind": "int", "default": 0, "min": 0, "max": 7,
+     "group": "WebP 质量", "modes": ("lossy",),
+     "tip": "-sharpness 0–7：滤波锐度，0 最锐利、7 最柔和（默认 0）。"},
+]
+
+_ADVANCED_SCHEMA_AVIF = [
+    {"key": "subsampling", "label": "色度采样 (-y)",
+     "kind": "choice", "default": "",
+     "choices": [("", "自动"), ("444", "444 (4:4:4)"), ("422", "422 (4:2:2)"),
+                 ("420", "420 (4:2:0)"), ("400", "400 (4:0:0)")],
+     "group": "AVIF 编码", "modes": ("lossy",),
+     "tip": "-y：输出 YUV 采样格式；自动按输入类型选择（灰度→400，其余→444/420）。"},
+    {"key": "yuv_range", "label": "YUV 范围 (-r)",
+     "kind": "choice", "default": "",
+     "choices": [("", "自动"), ("full", "Full"), ("limited", "Limited")],
+     "group": "AVIF 编码", "modes": ("lossy",),
+     "tip": "-r：YUV 取值范围的标记（full / limited）；自动使用编码器默认。"},
+    {"key": "progressive", "label": "分层渐进 (--progressive)",
+     "kind": "switch", "default": False,
+     "group": "AVIF 编码", "modes": ("lossy", "lossless"),
+     "tip": "--progressive：自动设置支持渐进渲染的参数（分层编码）。"},
+]
+
+_ADVANCED_SCHEMA_PNG = [
+    {"key": "optimize", "label": "优化压缩 (optimize)",
+     "kind": "switch", "default": False,
+     "group": "PNG 压缩", "modes": ("lossless",),
+     "tip": "optimize：额外优化压缩编码（耗时增加，文件通常更小）。"},
+]
+
+# 输出格式 → 高级参数 schema。JXL 沿用原 _ADVANCED_SCHEMA（旧测试/持久化键兼容）。
+_ADVANCED_SCHEMAS = {
+    "jxl": _ADVANCED_SCHEMA,
+    "jpg": _ADVANCED_SCHEMA_JPG,
+    "webp": _ADVANCED_SCHEMA_WEBP,
+    "avif": _ADVANCED_SCHEMA_AVIF,
+    "png": _ADVANCED_SCHEMA_PNG,
+    "bmp": [],
+}
+
+# 各输出格式可用的编码能力：用于禁用不适用的模式/按钮（如 JPEG 不支持无损档、
+# 非 JXL 无法用 JPG 无损重编码、PNG/BMP 固定无损且无外部编码命令）。
+_FORMAT_CAPS = {
+    "jxl": {"modes": ("lossy", "lossless", "lossless_jpeg"),
+            "speed": True, "quality": True, "has_command": True,
+            "preferred_mode": "lossy"},
+    "jpg": {"modes": ("lossy",), "speed": False, "quality": True,
+            "has_command": True, "preferred_mode": "lossy"},
+    "webp": {"modes": ("lossy", "lossless"), "speed": True, "quality": True,
+             "has_command": True, "preferred_mode": "lossy"},
+    "avif": {"modes": ("lossy", "lossless"), "speed": True, "quality": True,
+             "has_command": True, "preferred_mode": "lossy"},
+    "png": {"modes": ("lossless",), "speed": True, "quality": False,
+            "has_command": False, "preferred_mode": "lossless"},
+    "bmp": {"modes": ("lossless",), "speed": False, "quality": False,
+            "has_command": False, "preferred_mode": "lossless"},
+}
+
+# 「速度/质量权衡」控件随输出格式切换为对应的压缩级别参数：
+#   JXL -> --effort（1..9，解锁后 1..10）；WebP -> -m（0..6）；
+#   AVIF -> -s（0..10）；PNG -> compress_level（0..9）；
+#   JPG/BMP 无此参数（控件置灰）。
+# WebP 的默认可选值按编码模式区分：无损默认 -m 6（配合 -q 100 才是最大压缩率）。
+_SPEED_SPECS = {
+    "jxl": {"label": "速度/质量权衡 (--effort)：", "min": 1, "max": 9,
+            "effort_max": 10, "default": 7,
+            "modes": ("lossy", "lossless", "lossless_jpeg")},
+    "webp": {"label": "压缩方法 (-m)：", "min": 0, "max": 6,
+             "defaults": {"lossy": 4, "lossless": 6},
+             "modes": ("lossy", "lossless")},
+    "avif": {"label": "编码速度 (-s)：", "min": 0, "max": 10, "default": 6,
+             "modes": ("lossy", "lossless")},
+    "png": {"label": "压缩等级 (compress_level)：", "min": 0, "max": 9,
+            "default": 6, "modes": ("lossless",)},
+    "jpg": {"label": "速度/质量权衡：", "min": None, "max": None,
+            "modes": ()},
+    "bmp": {"label": "速度/质量权衡：", "min": None, "max": None,
+            "modes": ()},
+}
+
+
+def _default_speed_memory():
+    """各输出格式（WebP 按模式区分）「速度/质量权衡」的初始值表。"""
+    mem = {}
+    for fmt, spec in _SPEED_SPECS.items():
+        if spec.get("min") is None:
+            continue
+        if "defaults" in spec:
+            for mode, val in spec["defaults"].items():
+                mem[fmt + ":" + mode] = int(val)
+        else:
+            mem[fmt] = int(spec["default"])
+    return mem
+
+
+# 记忆键 → QSettings(jxl_output) 持久化键；JXL 的 effort 仍沿用旧键名。
+_SPEED_PERSIST_KEYS = (
+    ("webp:lossy", "speed_webp_lossy"),
+    ("webp:lossless", "speed_webp_lossless"),
+    ("avif", "speed_avif"),
+    ("png", "speed_png"),
+)
+
 
 def _adv_num_threads(adv_threads_enabled, advanced):
     """Resolve the user's explicit ``--num_threads`` value, or ``None``.
@@ -3173,6 +3338,15 @@ class MainWindow(QMainWindow):
         self._perf_fps = 0.0
         self._perf_drag_last = 0.0
         self._perf_status_t = 0.0
+        # 输出格式切换状态：记录上一格式与各格式各自的编码模式，切换时恢复可用模式
+        #（如 PNG/BMP 固定无损、JPEG 固定有损，切回 JXL 时还原此前选择的模式）。
+        self._last_output_fmt = "jxl"
+        self._fmt_mode_memory = {}
+        self._adv_loading = False
+        # 「速度/质量权衡」控件随输出格式切换到对应参数（JXL effort / WebP -m /
+        # AVIF -s / PNG compress_level），各格式（WebP 按模式区分）独立记忆取值。
+        self._speed_memory = _default_speed_memory()
+        self._speed_context = None
         # Output-location / filename persistence state.
         self._folder_history = []      # historical custom output folders (most recent first)
         self._output_loading = False   # guard to suppress saves while restoring
@@ -3923,29 +4097,31 @@ class MainWindow(QMainWindow):
         # 但下拉弹窗去掉 Windows DWM 入场动画，避免展开时闪烁。
         self.format_combo = NoFlickerComboBox()
         self.format_combo.addItems(
-            ["JPEG XL (*.jxl)", "PNG (*.png)", "JPEG (*.jpg)"]
+            ["JPEG XL (*.jxl)", "PNG (*.png)", "JPEG (*.jpg)",
+             "WebP (*.webp)", "AVIF (*.avif)", "BMP (*.bmp)"]
         )
         fmt_row.addWidget(self.format_combo)
-        # 选择 JPEG 输出时，在下拉框右侧提醒：仅支持「无损 JPEG 转码的 JXL
-        # 重建 JPG」，而非任意 JXL。默认隐藏，选中时由 _update_format_hint 显示。
-        self.format_hint_label = QLabel(i18n.t("仅支持无损 JPEG 转码的 JXL 无损重建 JPG"))
+        # 选择 JPEG 输出时，在下拉框右侧提醒：JXL 无损重建优先，其余输入用 JPEGLI。
+        self.format_hint_label = QLabel(i18n.t("JXL 无损重建优先，其余输入以 JPEGLI 编码"))
         self.format_hint_label.setVisible(False)
         self.format_hint_label.setStyleSheet("color: #888; font-size: 11px;")
         fmt_row.addWidget(self.format_hint_label)
-        # 切换输出格式时立即刷新命令预览与提示（无需手动点「自定义命令」）。
+        # 选择 AVIF 输出且为无损模式时，在格式右侧提示不建议使用无损。
+        self.avif_lossless_hint_label = QLabel(
+            i18n.t("如非必要，不建议使用AVIF无损模式"))
+        self.avif_lossless_hint_label.setVisible(False)
+        self.avif_lossless_hint_label.setStyleSheet(
+            "color: #c77a00; font-size: 11px;")
+        fmt_row.addWidget(self.avif_lossless_hint_label)
+        # 切换输出格式时立即刷新命令预览/提示/各格式专属高级参数与控件可用性。
         self.format_combo.currentTextChanged.connect(
-            lambda _=None: (
-                self._save_jxl_output(),
-                self._update_cmd_preview(),
-                self._update_format_hint(),
-                self._update_discard_checkbox_state(),
-            )
+            lambda _=None: self._on_output_format_changed()
         )
         fmt_row.addStretch(1)
         layout.addLayout(fmt_row)
 
-        # ---- JXL 编码参数（仅输出 JPEG XL 时生效；输出 PNG / JPEG 时走解码）----
-        enc_group = QGroupBox(i18n.t("JXL 编码参数"))
+        # ---- 编码参数（按当前输出格式启用对应控件；不适用项自动置灰）----
+        enc_group = QGroupBox(i18n.t("编码参数"))
         enc_group.setAutoFillBackground(False)
         enc_layout = QVBoxLayout(enc_group)
 
@@ -3957,7 +4133,8 @@ class MainWindow(QMainWindow):
         # 长 30~60%，去掉这 20 个字符后本行才能容纳 effort。
         # 兜底见下方 QScrollArea：横向滚动条为 AsNeeded，真放不下时可滚动查看。
         mode_row = QHBoxLayout()
-        mode_row.addWidget(QLabel(i18n.t("编码模式：")))
+        self.encode_mode_label = QLabel(i18n.t("编码模式："))
+        mode_row.addWidget(self.encode_mode_label)
         self.lossy_radio = QRadioButton(i18n.t("有损"))
         self.lossless_radio = QRadioButton(i18n.t("无损"))
         self.lossless_jpeg_radio = QRadioButton(i18n.t("JPG 无损重编码"))
@@ -3972,7 +4149,8 @@ class MainWindow(QMainWindow):
         mode_row.addWidget(self.lossless_radio)
         mode_row.addWidget(self.lossless_jpeg_radio)
         mode_row.addStretch(1)
-        mode_row.addWidget(QLabel(i18n.t("速度/质量权衡 (--effort)：")))
+        self.effort_label = QLabel(i18n.t("速度/质量权衡 (--effort)："))
+        mode_row.addWidget(self.effort_label)
         self.effort_combo = NoFlickerComboBox()
         self.effort_combo.addItems([str(i) for i in range(1, 10)])
         self.effort_combo.setCurrentText("7")
@@ -3982,7 +4160,8 @@ class MainWindow(QMainWindow):
         # 质量滑块（--quality，0-100，默认 90）：仅「有损」模式可用。
         # 右侧用 QSpinBox 显示数值，支持键盘输入与鼠标上下箭头微调。
         qual_row = QHBoxLayout()
-        qual_row.addWidget(QLabel(i18n.t("质量 (--quality)：")))
+        self.quality_label = QLabel(i18n.t("质量 (--quality)："))
+        qual_row.addWidget(self.quality_label)
         self.quality_slider = QSlider(Qt.Horizontal)
         self.quality_slider.setRange(0, 100)
         self.quality_slider.setValue(90)
@@ -4015,9 +4194,7 @@ class MainWindow(QMainWindow):
         self.quality_spin.valueChanged.connect(
             lambda _=None: (self._save_jxl_output(), self._update_cmd_preview())
         )
-        self.effort_combo.currentTextChanged.connect(
-            lambda _=None: (self._save_jxl_output(), self._update_cmd_preview())
-        )
+        self.effort_combo.currentTextChanged.connect(self._on_speed_changed)
         layout.addWidget(enc_group)
 
         dest_group = QGroupBox(i18n.t("输出位置"))
@@ -4172,13 +4349,13 @@ class MainWindow(QMainWindow):
         self.on_exist_combo.currentTextChanged.connect(
             lambda _=None: self._save_jxl_output()
         )
-        # 「编码结果更大时丢弃输出（保留原文件）」：仅 JXL 输出生效。勾选后，
-        # 当 JXL 输出字节数 ≥ 原文件时，丢弃该无用 JXL 输出、保留原文件；
-        # 否则照常保留 JXL。PNG/JPEG 输出时此选项无意义，自动置灰。默认不勾选。
+        # 「编码结果更大时丢弃输出（保留原文件）」：对所有输出格式生效。勾选后，
+        # 当输出字节数 ≥ 原文件时，丢弃该无用输出、保留原文件；否则照常保留输出。
+        # 默认不勾选。
         self.discard_if_larger_check = QCheckBox(i18n.t("编码结果更大时丢弃输出（保留原文件）"))
         self.discard_if_larger_check.setToolTip(
-            i18n.t("勾选后，当 JXL 输出文件不小于原文件时，丢弃该 JXL 并保留原文件"
-            "（转换无收益）。仅 JXL 输出生效；选 PNG/JPEG 输出时自动禁用。")
+            i18n.t("勾选后，当输出文件不小于原文件时，丢弃该输出并保留原文件"
+            "（转换无收益）。对所有输出格式生效。")
         )
         self.discard_if_larger_check.toggled.connect(
             lambda _=None: self._save_jxl_output()
@@ -4327,20 +4504,15 @@ class MainWindow(QMainWindow):
     # 输出标签：高级参数（可折叠分组 + 命令预览 + 重置）
     # ------------------------------------------------------------------
     def _build_advanced_ui(self, enc_layout):
-        """构建「高级参数」折叠分组（4 个语义子组）、命令预览条与重置链接。
+        """构建「高级参数」折叠分组（各输出格式一套 schema，随格式自动切换）。
 
-        控件由模块级 ``_ADVANCED_SCHEMA`` 数据驱动生成，全部默认不勾选，
-        即不向 cjxl 追加任何额外参数，保持与改动前完全一致的行为。
-
-        折叠用独立的箭头按钮控制内容区显隐（而非 checkable QGroupBox），
-        因为 checkable 分组在未勾选时会自动禁用全部子控件，会与我们按模式
-        的逐项置灰逻辑冲突。
+        每个输出格式各自构建一组控件（互不干扰、切换格式保留已填值），控件由模块级
+        ``_ADVANCED_SCHEMAS`` 数据驱动生成，默认全部不勾选。折叠用独立箭头按钮控制
+        ``adv_content`` 显隐（而非 checkable QGroupBox，避免与按模式置灰逻辑冲突）。
         """
-        # 非 checkable 的标题框；折叠/展开由 adv_toggle 控制内部内容显隐。
         self.adv_group = QGroupBox(i18n.t("高级参数"))
         adv_outer = QVBoxLayout(self.adv_group)
 
-        # 折叠头：箭头按钮 + 「已设置 N 项」摘要 + 右侧「重置高级参数」按钮。
         header_row = QHBoxLayout()
         self.adv_toggle = QToolButton()
         self.adv_toggle.setArrowType(Qt.RightArrow)
@@ -4356,39 +4528,97 @@ class MainWindow(QMainWindow):
         header_row.addWidget(self.reset_adv_button)
         adv_outer.addLayout(header_row)
 
-        # 折叠内容：4 个子组。默认隐藏，点箭头展开。
         self.adv_content = QWidget()
-        content_layout = QVBoxLayout(self.adv_content)
-        content_layout.setContentsMargins(0, 0, 0, 0)
+        self._adv_content_layout = QVBoxLayout(self.adv_content)
+        self._adv_content_layout.setContentsMargins(0, 0, 0, 0)
 
-        # 4 个子组按 2×2 排布：质量精细 / 编码策略（上行）、保真合成 / 容器输出（下行）。
+        # 为每个输出格式建一块独立面板（只显示当前格式那块），互不改写其它格式的值。
+        self._format_adv_widgets = {}  # fmt -> {key: (check, val_w, schema)}
+        self._adv_panels = {}          # fmt -> QWidget
+        for fmt, schema in _ADVANCED_SCHEMAS.items():
+            panel = QWidget()
+            panel.setAutoFillBackground(False)
+            pl = QVBoxLayout(panel)
+            pl.setContentsMargins(0, 0, 0, 0)
+            if fmt == "avif":
+                # AVIF 输出位深收进高级参数：放在 AVIF 面板顶部，随面板切换显隐，
+                # 无需勾选任何复选框即生效（16-bit 源最高只能到 12-bit）。
+                depth_row = QHBoxLayout()
+                self.avif_depth_label = QLabel(i18n.t("AVIF 位深："))
+                self.avif_depth_combo = NoFlickerComboBox()
+                self.avif_depth_combo.addItems(["8-bit", "10-bit", "12-bit"])
+                self.avif_depth_combo.setCurrentIndex(0)
+                self.avif_depth_combo.setToolTip(i18n.t(
+                    "仅输出 AVIF 时生效：8-bit 兼容性最好；10/12-bit 可承载高位深（HDR）数据，"
+                    "但 16-bit 源最高只能到 12-bit。"))
+                self.avif_depth_combo.currentTextChanged.connect(
+                    lambda _=None: (self._save_jxl_output(), self._update_cmd_preview())
+                )
+                depth_row.addWidget(self.avif_depth_label)
+                depth_row.addWidget(self.avif_depth_combo)
+                depth_row.addStretch(1)
+                pl.addLayout(depth_row)
+            self._format_adv_widgets[fmt] = self._build_schema_widgets(schema, pl)
+            self._adv_panels[fmt] = panel
+            self._adv_content_layout.addWidget(panel)
+            panel.setVisible(False)
+
+        fmt0 = self._current_output_format()
+        for f, panel in self._adv_panels.items():
+            panel.setVisible(f == fmt0)
+        self._adv_widgets = self._format_adv_widgets.get(fmt0, {})
+
+        self.adv_content.setVisible(False)
+        adv_outer.addWidget(self.adv_content)
+        enc_layout.addWidget(self.adv_group)
+
+        # 命令预览 / 自定义命令：未勾选=只读实时预览；勾选=可编辑自定义命令。
+        cmd_row = QHBoxLayout()
+        self.custom_cmd_check = QCheckBox(i18n.t("自定义命令："))
+        self.custom_cmd_check.toggled.connect(self._on_custom_cmd_toggled)
+        cmd_row.addWidget(self.custom_cmd_check)
+        self.cmd_edit = QLineEdit()
+        self._cmd_placeholder_default = i18n.t("cjxl <输入> <输出> -e 7 ...")
+        self.cmd_edit.setPlaceholderText(self._cmd_placeholder_default)
+        mono = self.cmd_edit.font()
+        mono.setFamily("Consolas")
+        self.cmd_edit.setFont(mono)
+        self.cmd_edit.setReadOnly(True)  # 默认只读，等同命令预览
+        cmd_row.addWidget(self.cmd_edit, stretch=1)
+        enc_layout.addLayout(cmd_row)
+
+        self._refresh_speed_control()
+        self._update_adv_summary()
+        self._update_cmd_preview()
+
+    def _build_schema_widgets(self, schema, parent_layout):
+        """按 schema 生成一块格式面板的控件，返回 key -> (check, val_w, schema)。"""
+        widgets = {}
+        if not schema:
+            note = QLabel(i18n.t("该输出格式没有可调高级参数。"))
+            note.setStyleSheet("color: #888; font-size: 11px;")
+            parent_layout.addWidget(note)
+            return widgets
+        groups = []
+        for s in schema:
+            if s["group"] not in groups:
+                groups.append(s["group"])
         grid = QGridLayout()
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
-        sub_order = ["质量精细", "编码策略", "保真合成", "容器输出"]
-        sub_pos = {
-            "质量精细": (0, 0), "编码策略": (0, 1),
-            "保真合成": (1, 0), "容器输出": (1, 1),
-        }
-        sub_boxes = {}
         sub_layouts = {}
-        for sg in sub_order:
+        for i, sg in enumerate(groups):
             sb = QGroupBox(i18n.t(sg))
-            sub_boxes[sg] = sb
+            sb.setAutoFillBackground(False)
             sub_layouts[sg] = QVBoxLayout(sb)
-            r, c = sub_pos[sg]
-            grid.addWidget(sb, r, c)
-
-        self._adv_widgets = {}  # key -> (checkbox, value_widget_or_None, schema)
-        for s in _ADVANCED_SCHEMA:
+            grid.addWidget(sb, i // 2, i % 2)
+        for s in schema:
             row = QHBoxLayout()
             check = QCheckBox(i18n.t(s["label"]))
             check.setChecked(False)
             tip = s.get("tip")
             rendered_tip = None
             if tip:
-                # _NUM_THREADS_TIP 模板含 %d（机器核心数），翻译后再代入，
-                # 否则字典键（带 %d）与运行时字符串（已代入数字）永远对不上。
                 rendered_tip = i18n.t(tip)
                 if "%d" in rendered_tip:
                     rendered_tip %= _LOGICAL_CORES
@@ -4416,16 +4646,14 @@ class MainWindow(QMainWindow):
                 row.addWidget(val_w)
             if val_w is not None and rendered_tip:
                 val_w.setToolTip(rendered_tip)
-            # switch / bool_value：仅复选框，无独立值控件
             sub_layouts[s["group"]].addLayout(row)
-            self._adv_widgets[s["key"]] = (check, val_w, s)
-            # 值控件随复选框启用/禁用（未勾选则不允许改值，也不传递该参数）。
+            widgets[s["key"]] = (check, val_w, s)
             if val_w is not None:
                 val_w.setEnabled(False)
-            check.toggled.connect(
-                lambda checked, vw=val_w: (vw.setEnabled(checked) if vw else None)
-            )
-            # 任一控件变化都刷新命令预览与摘要计数。
+                check.toggled.connect(
+                    lambda checked, c=check, vw=val_w:
+                    vw.setEnabled(checked and c.isEnabled())
+                )
             check.toggled.connect(self._on_any_adv_changed)
             if val_w is not None:
                 if isinstance(val_w, QDoubleSpinBox):
@@ -4434,30 +4662,19 @@ class MainWindow(QMainWindow):
                     val_w.valueChanged.connect(self._on_any_adv_changed)
                 else:
                     val_w.currentIndexChanged.connect(self._on_any_adv_changed)
-        content_layout.addLayout(grid)
+        parent_layout.addLayout(grid)
+        return widgets
 
-        self.adv_content.setVisible(False)
-        adv_outer.addWidget(self.adv_content)
-        enc_layout.addWidget(self.adv_group)
+    def _current_adv_schema(self):
+        """当前输出格式对应的高级参数 schema。"""
+        return _ADVANCED_SCHEMAS.get(self._current_output_format(), _ADVANCED_SCHEMA)
 
-        # 命令预览 / 自定义命令：复选框控制「只读实时预览」还是「用户自定义命令」。
-        # 未勾选时等同原命令预览（只读、随控件变化即时刷新）；勾选后可编辑，
-        # 转换时直接执行用户编辑的命令（<输入>/<输出> 占位符逐文件替换）。
-        cmd_row = QHBoxLayout()
-        self.custom_cmd_check = QCheckBox(i18n.t("自定义命令："))
-        self.custom_cmd_check.toggled.connect(self._on_custom_cmd_toggled)
-        cmd_row.addWidget(self.custom_cmd_check)
-        self.cmd_edit = QLineEdit()
-        self.cmd_edit.setPlaceholderText(i18n.t("cjxl <输入> <输出> -e 7 ..."))
-        mono = self.cmd_edit.font()
-        mono.setFamily("Consolas")
-        self.cmd_edit.setFont(mono)
-        self.cmd_edit.setReadOnly(True)  # 默认只读，等同命令预览
-        cmd_row.addWidget(self.cmd_edit, stretch=1)
-        enc_layout.addLayout(cmd_row)
-
-        self._update_adv_summary()
-        self._update_cmd_preview()
+    def _switch_adv_panel(self, fmt):
+        """切换显示指定输出格式的高级参数面板，并更新 _adv_widgets 指向。"""
+        for f, panel in getattr(self, "_adv_panels", {}).items():
+            panel.setVisible(f == fmt)
+        if fmt in getattr(self, "_format_adv_widgets", {}):
+            self._adv_widgets = self._format_adv_widgets[fmt]
 
     def _toggle_advanced(self):
         """展开/收起高级参数内容区，并同步箭头方向。"""
@@ -4467,22 +4684,23 @@ class MainWindow(QMainWindow):
             Qt.DownArrow if visible else Qt.RightArrow
         )
 
-    def _adv_value(self, s):
+    def _adv_value(self, s, widgets=None):
         """读取某高级参数值控件的当前值（double/int/choice）。"""
-        val_w = self._adv_widgets[s["key"]][1]
+        w = widgets if widgets is not None else self._adv_widgets
+        val_w = w[s["key"]][1]
         if s["kind"] == "choice":
             return val_w.currentData()
         return val_w.value()
 
     def _collect_advanced(self, mode):
-        """收集当前模式下『已勾选』的高级参数，返回 converter.encode 可接受的 dict。
+        """收集当前格式、当前模式下『已勾选』的高级参数，返回 dict。
 
-        不含 distance/quality/effort/lossless_jpeg（由调用方按模式处理）；
-        distance 若被勾选也在此返回（key="distance"），由 _on_convert 取用。
-        当前模式不可用的参数（被置灰）一律跳过。
+        JXL 输出时键名与 converter.encode 一致（含 distance，由 _on_convert 取用）；
+        非 JXL 输出时键名与各目标后端 build_args 参数一致，由 worker 透传到
+        pipeline 的目标编码器。当前模式不可用（被置灰）的参数一律跳过。
         """
         adv = {}
-        for s in _ADVANCED_SCHEMA:
+        for s in self._current_adv_schema():
             if mode not in s["modes"]:
                 continue
             check, val_w, _ = self._adv_widgets[s["key"]]
@@ -4494,17 +4712,30 @@ class MainWindow(QMainWindow):
                 adv[s["key"]] = s["value"]
             else:
                 adv[s["key"]] = self._adv_value(s)
+        # 「速度/质量权衡」控件当前值映射到对应目标后端参数名；JXL 的 effort
+        # 由 ConvertWorker 独立携带，不放进 advanced。
+        fmt = self._current_output_format()
+        speed = self._current_speed_value()
+        if speed is not None:
+            if fmt == "webp":
+                adv["method"] = speed
+            elif fmt == "avif":
+                adv["speed"] = speed
+            elif fmt == "png":
+                adv["compress_level"] = speed
         return adv
 
     def _on_any_adv_changed(self, *_):
+        if getattr(self, "_jxl_loading", False) or getattr(self, "_adv_loading", False):
+            return
         self._update_adv_summary()
         self._update_cmd_preview()
 
     def _update_adv_summary(self):
-        """更新折叠分组标题中的『已设置 N 项』摘要。"""
+        """更新折叠分组标题中的『已设置 N 项』摘要（只统计当前格式可用项）。"""
         mode = self._current_encode_mode()
         n = 0
-        for s in _ADVANCED_SCHEMA:
+        for s in self._current_adv_schema():
             if mode not in s["modes"]:
                 continue
             check, _, _ = self._adv_widgets[s["key"]]
@@ -4513,7 +4744,7 @@ class MainWindow(QMainWindow):
         self.adv_summary.setText(i18n.t("已设置 %d 项") % n)
 
     def _update_cmd_preview(self, force=False):
-        """根据当前控件状态刷新底部 cjxl 命令预览（输入/输出用占位符）。
+        """根据当前输出格式/编码模式/高级参数刷新底部命令预览（路径用占位符）。
 
         当「自定义命令」被勾选且非强制（force=False）时，不覆盖用户在
         输入框中已编辑的命令文本。force=True 用于在勾选瞬间预填当前生成的
@@ -4521,14 +4752,62 @@ class MainWindow(QMainWindow):
         """
         if self.custom_cmd_check.isChecked() and not force:
             return
-        # JPEG 输出格式：实际走 djxl 解码重建（无损 JPEG 转码的 JXL → 原图），
-        # 而非 cjxl 编码。一旦选中 JPG 输出，预览立即展示 djxl 解码命令，
-        # 无需等待放入 JXL 文件。
-        fmt = self.format_combo.currentText().lower()
-        if "jpg" in fmt:
-            self.cmd_edit.setText(i18n.t("djxl <输入> <输出>"))
-            return
+        fmt = self._current_output_format()
         mode = self._current_encode_mode()
+        lang_now = i18n.current_language()
+        inp_now = "<input>" if lang_now == "en_US" else "<输入>"
+        out_now = "<output>" if lang_now == "en_US" else "<输出>"
+        if fmt == "jpg":
+            # 一般输入走 cjpegli；能无损重建原图的 JXL 会自动改用 djxl 还原。
+            adv = self._collect_advanced(mode)
+            args = jpegli_cli.build_args(
+                inp_now, out_now, quality=self.quality_spin.value(),
+                subsampling=adv.get("chroma_subsampling"),
+                progressive=adv.get("progressive_level"),
+                xyb=bool(adv.get("xyb", False)),
+                std_quant=bool(adv.get("std_quant", False)),
+                noadaptive_quantization=bool(
+                    adv.get("noadaptive_quantization", False)),
+                fixed_code=bool(adv.get("fixed_code", False)),
+            )
+            self.cmd_edit.setText(" ".join(args))
+            return
+        if fmt == "webp":
+            adv = self._collect_advanced(mode)
+            args = webp_cli.build_args(
+                inp_now, out_now, quality=self.quality_spin.value(),
+                lossless=(mode == "lossless"),
+                preset=adv.get("preset"), method=adv.get("method"),
+                metadata=adv.get("metadata", "all"),
+                alpha_q=adv.get("alpha_q"),
+                sharp_yuv=bool(adv.get("sharp_yuv", False)),
+                filter_strength=adv.get("filter_strength"),
+                sharpness=adv.get("sharpness"),
+                target_size_kb=adv.get("target_size_kb"),
+            )
+            self.cmd_edit.setText(" ".join(args))
+            return
+        if fmt == "avif":
+            adv = self._collect_advanced(mode)
+            args = avif_cli.build_args(
+                inp_now, out_now, quality=self.quality_spin.value(),
+                lossless=(mode == "lossless"),
+                depth=self._current_avif_depth(),
+                speed=adv.get("speed"),
+                subsampling=adv.get("subsampling"),
+                yuv_range=adv.get("yuv_range"),
+                progressive=bool(adv.get("progressive", False)),
+            )
+            self.cmd_edit.setText(" ".join(args))
+            return
+        if fmt == "png":
+            self.cmd_edit.setText(i18n.t(
+                "PNG 输出：JXL 输入由 djxl 解码，其他输入由 Pillow 保存（无外部编码命令）"))
+            return
+        if fmt == "bmp":
+            self.cmd_edit.setText(i18n.t(
+                "BMP 输出：由 Pillow 直接保存（无外部编码命令）"))
+            return
         effort = int(self.effort_combo.currentText())
         if mode == "lossy":
             distance, quality, lj = None, self.quality_spin.value(), False
@@ -4541,21 +4820,14 @@ class MainWindow(QMainWindow):
             # 显式 -d 距离覆盖 --quality（两者互斥）。
             distance = adv.pop("distance")
             quality = None
-        # 复刻 converter.encode() 的 --lossless_jpeg 解析（converter.py:208-222）：
-        # 有损 + 批次中含 JPG 输入时，实际命令会补 --lossless_jpeg=0（cjxl>=0.12
-        # 默认翻成 1 且禁止 quality<100 的崩溃修复垫片）。预览用占位符路径，故改
-        # 看选中输入里是否含 JPG，使预览标志位与实际命令保持一致。
         lj_flag = None
         if lj:
             lj_flag = 1
         elif quality is not None and self.input_files:
             if any(converter.is_jpeg(p) for p in self.input_files):
                 lj_flag = 0
-        lang = i18n.current_language()
-        inp_tok = "<input>" if lang == "en_US" else "<输入>"
-        out_tok = "<output>" if lang == "en_US" else "<输出>"
         args = converter.build_args(
-            inp_tok, out_tok, effort=effort, distance=distance,
+            inp_now, out_now, effort=effort, distance=distance,
             quality=quality, lossless_jpeg=lj_flag, **adv,
         )
         self.cmd_edit.setText(" ".join(args))
@@ -4565,62 +4837,75 @@ class MainWindow(QMainWindow):
         勾选后同时整体置灰输出页全部编码参数控件——这些参数已被用户的
         自定义命令取代，继续可调节既无意义也易引起歧义。"""
         if checked:
-            # 勾选：预填当前生成的命令，方便用户在此基础上修改。
-            self._update_cmd_preview(force=True)
+            # 有外部编码命令的格式预填当前生成的命令；PNG/BMP 无外部命令，
+            # 清空输入框让用户直接填写自己的命令（不预填说明性伪命令）。
+            if _FORMAT_CAPS.get(self._current_output_format(), {}).get(
+                    "has_command", True):
+                self._update_cmd_preview(force=True)
+            else:
+                self.cmd_edit.clear()
+            self.cmd_edit.setPlaceholderText(
+                i18n.t("输入自定义命令（须包含 <输入> 和 <输出>）"))
             self.cmd_edit.setReadOnly(False)
             self.cmd_edit.selectAll()
             self.cmd_edit.setFocus()
             self._set_encoding_controls_disabled()
         else:
-            # 取消勾选：恢复只读，并依据编码模式/高级开关恢复各控件正常启用态。
+            self.cmd_edit.setPlaceholderText(self._cmd_placeholder_default)
             self.cmd_edit.setReadOnly(True)
             self._restore_encoding_controls_enabled()
             self._update_cmd_preview()
         self._save_jxl_output()
 
     def _set_encoding_controls_disabled(self):
-        """勾选『自定义命令』后调用：整体置灰输出页全部编码参数控件。
-
-        这些参数已被用户的自定义命令取代，调节无意义且易引起歧义，故统一禁用。
-        注意：custom_cmd_check（开关本身，须可取消勾选）与 cmd_edit（命令正文，
-        须可编辑）不在此列；其余编码参数——输出格式、编码模式三选一、--effort、
-        --quality、全部高级参数、『启用高级参数』开关、『重置高级参数』按钮——均置灰。
-        """
+        """勾选『自定义命令』后调用：整体置灰输出页全部编码参数控件。"""
         self.format_combo.setEnabled(False)
+        self.encode_mode_label.setEnabled(False)
+        self.effort_label.setEnabled(False)
+        self.quality_label.setEnabled(False)
         self.lossy_radio.setEnabled(False)
         self.lossless_radio.setEnabled(False)
         self.lossless_jpeg_radio.setEnabled(False)
         self.effort_combo.setEnabled(False)
         self.quality_slider.setEnabled(False)
         self.quality_spin.setEnabled(False)
-        for s in _ADVANCED_SCHEMA:
-            check, val_w, _ = self._adv_widgets[s["key"]]
-            check.setEnabled(False)
-            if val_w is not None:
-                val_w.setEnabled(False)
+        if hasattr(self, "avif_depth_combo"):
+            self.avif_depth_label.setEnabled(False)
+            self.avif_depth_combo.setEnabled(False)
+        for widgets in getattr(self, "_format_adv_widgets", {}).values():
+            for check, val_w, _ in widgets.values():
+                check.setEnabled(False)
+                if val_w is not None:
+                    val_w.setEnabled(False)
         self.adv_threads_toggle.setEnabled(False)
         self.adv_num_threads_toggle.setEnabled(False)
         self.adv_effort10_toggle.setEnabled(False)
+        self.jpeg_hard_skip_check.setEnabled(False)
+        self.decode_threads_check.setEnabled(False)
         reset_btn = getattr(self, "reset_adv_button", None)
         if reset_btn is not None:
             reset_btn.setEnabled(False)
 
     def _restore_encoding_controls_enabled(self):
-        """取消『自定义命令』后调用：依据『编码模式 + 高级参数开关』恢复各控件
-        正确的启用态（而非无脑全部启用——例如 --quality 仅在『有损』模式可用）。"""
-        # 容器类/不受模式约束的控件先恢复可用。
+        """取消『自定义命令』后：恢复格式/开关可用性，再按格式与模式重建细分态。"""
         self.format_combo.setEnabled(True)
+        self.encode_mode_label.setEnabled(True)
+        self.effort_label.setEnabled(True)
+        self.quality_label.setEnabled(True)
         self.lossy_radio.setEnabled(True)
         self.lossless_radio.setEnabled(True)
         self.lossless_jpeg_radio.setEnabled(True)
         self.effort_combo.setEnabled(True)
+        if hasattr(self, "avif_depth_combo"):
+            self.avif_depth_label.setEnabled(True)
+            self.avif_depth_combo.setEnabled(True)
         self.adv_threads_toggle.setEnabled(True)
         reset_btn = getattr(self, "reset_adv_button", None)
         if reset_btn is not None:
             reset_btn.setEnabled(True)
-        # 模式驱动的 --quality / 高级参数可用性。
-        self._on_encode_mode_changed()
-        # 高级开关驱动的 --num_threads 行与 effort 范围。
+        # 按当前格式重建格式相关可用态（模式/effort/质量/高级参数/重置按钮）。
+        self._refresh_encoding_controls()
+        # 高级参数母开关/子项的可用性。
         self._apply_adv_threads_state(self.adv_threads_toggle.isChecked())
 
     def _lock_ui_for_convert(self):
@@ -4666,8 +4951,8 @@ class MainWindow(QMainWindow):
             self._restore_encoding_controls_enabled()
 
     def _reset_advanced(self):
-        """将所有高级参数复位为默认（不勾选、值回默认、不传递）。"""
-        for s in _ADVANCED_SCHEMA:
+        """将当前输出格式的高级参数复位为默认（不勾选、值回默认、不传递）。"""
+        for s in self._current_adv_schema():
             check, val_w, _ = self._adv_widgets[s["key"]]
             check.setChecked(False)
             if val_w is not None:
@@ -4683,35 +4968,59 @@ class MainWindow(QMainWindow):
         self._save_jxl_output()
 
     def _save_advanced(self, settings):
-        """持久化高级参数的『勾选状态 + 值』到已打开的 jxl_output 组。"""
-        for s in _ADVANCED_SCHEMA:
-            key = s["key"]
-            check, val_w, _ = self._adv_widgets[key]
-            settings.setValue("adv_%s_on" % key, check.isChecked())
-            if val_w is not None:
-                settings.setValue("adv_%s_val" % key, self._adv_value(s))
+        """持久化所有输出格式高级参数的『勾选状态 + 值』到已打开的 jxl_output 组。
+
+        JXL 沿用历史键名 ``adv_<key>_on/_val``（兼容旧 ini）；其余格式用
+        ``adv_<fmt>_<key>_on/_val``，互不冲突且切换格式后各自恢复。
+        """
+        for fmt, schema in _ADVANCED_SCHEMAS.items():
+            widgets = getattr(self, "_format_adv_widgets", {}).get(fmt, {})
+            prefix = "" if fmt == "jxl" else fmt + "_"
+            for s in schema:
+                key = s["key"]
+                if key not in widgets:
+                    continue
+                check, val_w, _ = widgets[key]
+                settings.setValue("adv_%s%s_on" % (prefix, key), check.isChecked())
+                if val_w is not None:
+                    settings.setValue("adv_%s%s_val" % (prefix, key),
+                                      self._adv_value(s, widgets))
 
     def _load_advanced(self, settings):
-        """从 jxl_output 组恢复高级参数（调用前须已按模式设置好启用状态）。"""
-        for s in _ADVANCED_SCHEMA:
-            key = s["key"]
-            check, val_w, _ = self._adv_widgets[key]
-            on = settings.value("adv_%s_on" % key, False)
-            check.setChecked(on in (True, "true", "True", "1"))
-            if val_w is not None:
-                raw = settings.value("adv_%s_val" % key, s["default"])
-                try:
-                    val = type(s["default"])(raw)
-                except (TypeError, ValueError):
-                    val = s["default"]
-                if s["kind"] == "choice":
-                    idx = val_w.findData(val)
-                    if idx >= 0:
-                        val_w.setCurrentIndex(idx)
-                else:
-                    val_w.setValue(val)
-                # 值控件是否可用取决于『模式可用且已勾选』。
-                val_w.setEnabled(check.isEnabled() and check.isChecked())
+        """从 jxl_output 组恢复所有输出格式的高级参数（须已建好控件）。"""
+        self._adv_loading = True
+        try:
+            for fmt, schema in _ADVANCED_SCHEMAS.items():
+                widgets = getattr(self, "_format_adv_widgets", {}).get(fmt, {})
+                prefix = "" if fmt == "jxl" else fmt + "_"
+                for s in schema:
+                    key = s["key"]
+                    if key not in widgets:
+                        continue
+                    check, val_w, _ = widgets[key]
+                    on = settings.value("adv_%s%s_on" % (prefix, key), False)
+                    check.setChecked(on in (True, "true", "True", "1"))
+                    if val_w is not None:
+                        raw = settings.value("adv_%s%s_val" % (prefix, key),
+                                             s["default"])
+                        try:
+                            val = type(s["default"])(raw)
+                        except (TypeError, ValueError):
+                            val = s["default"]
+                        if s["kind"] == "choice":
+                            idx = val_w.findData(val)
+                            if idx < 0:
+                                idx = val_w.findData(raw)
+                            if idx >= 0:
+                                val_w.setCurrentIndex(idx)
+                        else:
+                            try:
+                                val_w.setValue(val)
+                            except (TypeError, ValueError):
+                                val_w.setValue(s["default"])
+                        val_w.setEnabled(check.isEnabled() and check.isChecked())
+        finally:
+            self._adv_loading = False
         self._update_adv_summary()
         self._update_cmd_preview()
 
@@ -5632,7 +5941,7 @@ class MainWindow(QMainWindow):
         if toggle is None or not toggle.isChecked():
             return False
         mode = self._current_encode_mode()
-        for s in _ADVANCED_SCHEMA:
+        for s in self._current_adv_schema():
             if s["key"] == "num_threads":
                 return mode in s["modes"]
         return False
@@ -5788,23 +6097,16 @@ class MainWindow(QMainWindow):
                 )
 
     def _set_effort_range(self, allow_ten):
-        """按「启用高级参数」开关调整输出页 effort 下拉的可选范围。
-        allow_ten=True -> 1..10；False -> 1..9。重建列表时尽量保留当前选择，
-        越界（如关闭高级参数前选了 10）则夹到范围内最大档。
-        不触发信号，故调用方负责在用户交互后持久化（见 _on_adv_threads_toggled）。"""
+        """按「启用高级参数」开关调整输出页「速度/质量权衡」的可选范围。
+
+        仅影响 JXL 的 --effort（1..9 / 1..10）；WebP/AVIF/PNG 的固定范围不受
+        影响。若当前显示 JXL 控件则立即重建列表（保留当前选择，越界夹到范围内
+        最大档）；不触发信号，故调用方负责在用户交互后持久化。"""
         combo = getattr(self, "effort_combo", None)
         if combo is None:
             return
-        cur = combo.currentText()
-        items = [str(i) for i in range(1, 11 if allow_ten else 10)]
-        combo.blockSignals(True)
-        combo.clear()
-        combo.addItems(items)
-        if cur in items:
-            combo.setCurrentText(cur)
-        else:
-            combo.setCurrentText(items[-1])
-        combo.blockSignals(False)
+        if self._current_output_format() == "jxl":
+            self._refresh_speed_control()
 
     def _on_center_window(self):
         """Move the window to the centre of the primary screen (keep size)."""
@@ -5855,6 +6157,24 @@ class MainWindow(QMainWindow):
 
     # ---- JXL output-parameter persistence (QSettings) -----------------
 
+    def _load_speed_memory(self, settings):
+        """从 jxl_output 组恢复各格式「速度/质量权衡」取值（缺失项用默认值）。"""
+        mem = _default_speed_memory()
+        raw = settings.value("effort", None)
+        if raw is not None and str(raw).strip() != "":
+            try:
+                mem["jxl"] = int(str(raw))
+            except (TypeError, ValueError):
+                pass
+        for mem_key, set_key in _SPEED_PERSIST_KEYS:
+            val = settings.value(set_key, None)
+            if val is not None and str(val).strip() != "":
+                try:
+                    mem[mem_key] = int(str(val))
+                except (TypeError, ValueError):
+                    pass
+        self._speed_memory = mem
+
     def _save_jxl_output(self):
         """Persist the JXL encode mode / quality / effort / advanced params so
         they survive a restart of the application. Called whenever any of those
@@ -5867,9 +6187,14 @@ class MainWindow(QMainWindow):
         settings.beginGroup("jxl_output")
         settings.setValue("mode", self._current_encode_mode())
         settings.setValue("quality", self.quality_spin.value())
-        settings.setValue("effort", self.effort_combo.currentText())
-        # 输出格式（JXL / PNG / JPG）：与编码参数一起持久化。
+        # 各格式「速度/质量权衡」取值：JXL 沿用旧键 effort，其余按格式/模式独立存。
+        self._sync_speed_memory()
+        settings.setValue("effort", str(self._speed_memory.get("jxl", 7)))
+        for _mem_key, _set_key in _SPEED_PERSIST_KEYS:
+            settings.setValue(_set_key, str(self._speed_memory.get(_mem_key, "")))
+        # 输出格式（JXL / PNG / JPG / WebP / AVIF / BMP）：与编码参数一起持久化。
         settings.setValue("output_format", self.format_combo.currentText())
+        settings.setValue("avif_depth", self.avif_depth_combo.currentText())
         # 输出文件已存在时的冲突策略（替换/询问/跳过/重命名）。
         # ⚠️ 只写英文 ID：绝不能退回 currentText() —— 那是当前语言的显示名
         # （"Rename" / 「重新命名」），写进 ini 后下次启动或旧版本会认不出来，
@@ -5886,7 +6211,7 @@ class MainWindow(QMainWindow):
         # 保持时间戳：输出文件继承原文件的创建/修改时间（QSettings 直接存 bool）。
         settings.setValue("preserve_ctime", self.preserve_ctime_check.isChecked())
         settings.setValue("preserve_mtime", self.preserve_mtime_check.isChecked())
-        # 编码结果更大时丢弃输出（保留原文件）：仅 JXL 输出生效。
+        # 编码结果更大时丢弃输出（保留原文件）：对所有输出格式生效。
         settings.setValue("discard_if_larger", self.discard_if_larger_check.isChecked())
         # 保留文件夹结构 / 保留上级目录：仅「自定义文件夹」输出模式生效。
         settings.setValue("preserve_structure", self.structure_check.isChecked())
@@ -5905,13 +6230,13 @@ class MainWindow(QMainWindow):
         settings.endGroup()
 
     def _update_discard_checkbox_state(self):
-        """按当前输出格式刷新「编码结果更大时丢弃输出」复选框的可用状态。
+        """「编码结果更大时丢弃输出」现在对所有输出格式都生效，恒可用。
 
-        JXL 输出时启用（该选项才有意义）；选 PNG/JPEG 输出时置灰禁用，
-        因为这两种格式不能因「输出更大」而被丢弃（用户是主动选定它们的）。
+        原先仅 JXL 输出启用（PNG/JPEG 置灰）；用户明确要求全面放开：任意输出
+        格式只要结果不小于原文件就丢弃输出、保留原文件。
         """
-        enabled = self._current_output_format() == "jxl"
-        self.discard_if_larger_check.setEnabled(enabled)
+        if hasattr(self, "discard_if_larger_check"):
+            self.discard_if_larger_check.setEnabled(True)
 
     def _update_structure_checkbox_state(self):
         """按输出模式刷新「保留文件夹结构」及其子选项「保留上级目录」的可用状态。
@@ -5936,8 +6261,8 @@ class MainWindow(QMainWindow):
         settings.beginGroup("jxl_output")
         mode = settings.value("mode", "lossy")
         quality = int(settings.value("quality", 90))
-        effort = settings.value("effort", "7")
-
+        # 先恢复各格式「速度/质量权衡」取值，恢复模式/格式时控件即可取到。
+        self._load_speed_memory(settings)
         if mode == "lossless":
             self.lossless_radio.setChecked(True)
         elif mode == "lossless_jpeg":
@@ -5952,12 +6277,16 @@ class MainWindow(QMainWindow):
         # its value so returning to 有損 reuses it.
         self.quality_spin.setValue(quality)
         self.quality_slider.setValue(quality)
-        if self.effort_combo.findText(effort) >= 0:
-            self.effort_combo.setCurrentText(effort)
         # 恢复输出格式（JXL / PNG / JPG）。findText 校验避免脏 ini 触发异常。
         fmt = settings.value("output_format", "JPEG XL (*.jxl)")
         if self.format_combo.findText(fmt) >= 0:
             self.format_combo.setCurrentText(fmt)
+        depth_txt = settings.value("avif_depth", "8-bit")
+        if self.avif_depth_combo.findText(depth_txt) >= 0:
+            self.avif_depth_combo.setCurrentText(depth_txt)
+        # 格式恢复后同步一次「速度/质量权衡」标签/范围/值与格式提示。
+        self._refresh_speed_control()
+        self._update_format_hint()
         # 恢复输出文件已存在时的冲突策略（overwrite/ask/skip/rename）。
         # 旧 ini 可能是中文 v1 ID，也可能是某语言显示名（历史脏值）——统一归一。
         # 认不出的值**必须告警**，不能静默退回默认（曾表现为
@@ -6023,7 +6352,7 @@ class MainWindow(QMainWindow):
             str(settings.value("exit_after", False)).strip().lower()
             in ("true", "1", "yes", "on")
         )
-        # 根据恢复后的输出格式刷新「丢弃输出」复选框的可用状态（PNG/JPEG 时置灰）。
+        # 「丢弃输出」对所有输出格式生效，恢复后刷新（恒启用）。
         self._update_discard_checkbox_state()
         # 根据恢复后的输出模式刷新「保留文件夹结构」及其子选项的可用状态。
         self._update_structure_checkbox_state()
@@ -8755,24 +9084,168 @@ class MainWindow(QMainWindow):
             return "lossless_jpeg"
         return "lossy"
 
-    def _on_encode_mode_changed(self):
-        # 勾选『自定义命令』时编码参数已被整体置灰，不随编码模式变化重新启用。
-        if self.custom_cmd_check.isChecked():
+    def _current_format_caps(self):
+        """当前输出格式的能力表项。"""
+        return _FORMAT_CAPS.get(self._current_output_format(), _FORMAT_CAPS["jxl"])
+
+    def _speed_memory_key(self, fmt, mode):
+        """「速度/质量权衡」取值记忆键：WebP 按有损/无损区分，其余按格式。"""
+        if fmt == "webp":
+            return "webp:" + ("lossless" if mode == "lossless" else "lossy")
+        return fmt
+
+    def _speed_range(self, fmt):
+        """当前格式「速度/质量权衡」的下拉数值范围 (lo, hi)；无此参数返回 None。"""
+        spec = _SPEED_SPECS.get(fmt) or {}
+        if spec.get("min") is None:
+            return None
+        lo, hi = int(spec["min"]), int(spec["max"])
+        if fmt == "jxl" and self._effort_allow_ten():
+            hi = int(spec.get("effort_max", hi))
+        return lo, hi
+
+    def _speed_default(self, fmt, mode):
+        """格式（WebP 按模式）对应的默认值。"""
+        spec = _SPEED_SPECS.get(fmt) or {}
+        if "defaults" in spec:
+            return int(spec["defaults"].get(mode, spec["defaults"].get("lossy", 0)))
+        return int(spec.get("default", 0))
+
+    def _sync_speed_memory(self):
+        """把当前控件值写回当前格式/模式的记忆项。"""
+        key = getattr(self, "_speed_context", None)
+        if key is None:
+            return
+        try:
+            self._speed_memory[key] = int(self.effort_combo.currentText())
+        except (TypeError, ValueError):
+            pass
+
+    def _current_speed_value(self):
+        """当前格式「速度/质量权衡」的值；JPG/BMP 等无此参数返回 None。"""
+        fmt = self._current_output_format()
+        if (_SPEED_SPECS.get(fmt) or {}).get("min") is None:
+            return None
+        try:
+            return int(self.effort_combo.currentText())
+        except (TypeError, ValueError):
+            return None
+
+    def _refresh_speed_control(self):
+        """按输出格式 × 编码模式切换「速度/质量权衡」的标签/范围/取值。
+
+        - JXL: 速度/质量权衡 (--effort) 1..9（解锁后 1..10），默认 7；
+        - WebP: 压缩方法 (-m) 0..6，有损默认 4、无损默认 6（+ -q 100 = 最大压缩）；
+        - AVIF: 编码速度 (-s) 0..10，默认 6；
+        - PNG: 压缩等级 (compress_level) 0..9，默认 6；
+        - JPG/BMP: 无此参数，标签显示通用名并返回 False（由调用方置灰）。
+        返回 True 表示当前格式有此控件（可用性由 `_refresh_encoding_controls`
+        再按模式/自定义命令决定）。各格式（WebP 按模式）取值分别记忆。
+        """
+        if not hasattr(self, "effort_combo") or not hasattr(self, "effort_label"):
+            return False
+        fmt = self._current_output_format()
+        mode = self._current_encode_mode()
+        # 先记住切换前上下文的用户选择（加载期间不写，避免覆盖待恢复的记忆）。
+        if (not getattr(self, "_jxl_loading", False)
+                and getattr(self, "_speed_context", None) is not None):
+            self._sync_speed_memory()
+        spec = _SPEED_SPECS.get(fmt, _SPEED_SPECS["jpg"])
+        self.effort_label.setText(i18n.t(spec["label"]))
+        rng = self._speed_range(fmt)
+        combo = self.effort_combo
+        if rng is None:
+            self._speed_context = None
+            return False
+        lo, hi = rng
+        items = [str(v) for v in range(lo, hi + 1)]
+        combo.blockSignals(True)
+        if [combo.itemText(i) for i in range(combo.count())] != items:
+            combo.clear()
+            combo.addItems(items)
+        key = self._speed_memory_key(fmt, mode)
+        val = self._speed_memory.get(key)
+        if val is None:
+            val = self._speed_default(fmt, mode)
+        try:
+            val = max(lo, min(hi, int(val)))
+        except (TypeError, ValueError):
+            val = max(lo, min(hi, self._speed_default(fmt, mode)))
+        combo.setCurrentText(str(val))
+        combo.blockSignals(False)
+        self._speed_memory[key] = val
+        self._speed_context = key
+        return True
+
+    def _on_speed_changed(self, *_):
+        """用户改动「速度/质量权衡」：更新记忆、持久化并刷新命令预览。"""
+        self._sync_speed_memory()
+        if getattr(self, "_jxl_loading", False):
+            return
+        self._save_jxl_output()
+        self._update_cmd_preview()
+
+    def _refresh_encoding_controls(self):
+        """按「输出格式 × 编码模式」重建输出页编码控件的可用/禁用态。
+
+        - 模式单选：仅该格式支持的模式可选（JPEG 只有有损；PNG/BMP 只有无损；
+          非 JXL 一律禁用「JPG 无损重编码」）；当前模式不受支持时自动切到支持项。
+        - 速度/质量权衡：随格式切换为 --effort / -m / -s / compress_level；
+          JPG/BMP 无此参数置灰。
+        - 质量：仅「有损」且该格式支持质量时可用（PNG/BMP 禁用）。
+        - 高级参数：当前格式 schema 中，仅当前模式可用项可勾选；num_threads
+          另受「启用高级参数」母开关与子项门控。
+        """
+        if getattr(self, "custom_cmd_check", None) is not None \
+                and self.custom_cmd_check.isChecked():
             self._set_encoding_controls_disabled()
             return
-        # Only the 有损 mode exposes the --quality control. In the other two
-        # modes we disable it (greyed) but KEEP its displayed value, so that
-        # returning to 有损 reuses the last setting. Effort stays enabled for
-        # all modes.
-        is_lossy = self.lossy_radio.isChecked()
-        self.quality_slider.setEnabled(is_lossy)
-        self.quality_spin.setEnabled(is_lossy)
-        # 高级参数：按当前编码模式启用/禁用各旋钮（不可用的自动置灰，且不参与转换）。
-        # num_threads 行还需母开关「启用高级参数」+ 子项「手动设置每文件线程数」同时
-        # 勾选才可用（见 _num_threads_enabled），不能仅按编码模式判定，否则母开关
-        # 关闭或子项未开时仍可勾选线程数。
+        if not hasattr(self, "encode_mode_label"):
+            return
+        caps = self._current_format_caps()
         mode = self._current_encode_mode()
-        for s in _ADVANCED_SCHEMA:
+        if mode not in caps["modes"]:
+            preferred = caps.get("preferred_mode", "lossy")
+            radio = {"lossy": self.lossy_radio,
+                     "lossless": self.lossless_radio,
+                     "lossless_jpeg": self.lossless_jpeg_radio}.get(preferred,
+                                                                    self.lossy_radio)
+            radios = (self.lossy_radio, self.lossless_radio, self.lossless_jpeg_radio)
+            for r in radios:
+                r.blockSignals(True)
+            radio.setChecked(True)
+            for r in radios:
+                r.blockSignals(False)
+            mode = preferred
+
+        # 模式单选可用性
+        self.encode_mode_label.setEnabled(True)
+        self.lossy_radio.setEnabled("lossy" in caps["modes"])
+        self.lossless_radio.setEnabled("lossless" in caps["modes"])
+        self.lossless_jpeg_radio.setEnabled("lossless_jpeg" in caps["modes"])
+
+        # 速度/质量权衡（随格式自动切换为对应压缩级别控制参数）
+        fmt = self._current_output_format()
+        has_speed = self._refresh_speed_control()
+        spec_modes = (_SPEED_SPECS.get(fmt) or {}).get("modes", ())
+        speed_on = bool(has_speed and caps.get("speed") and mode in spec_modes)
+        self.effort_combo.setEnabled(speed_on)
+        self.effort_label.setEnabled(speed_on)
+
+        # 质量
+        quality_on = bool(caps.get("quality")) and mode == "lossy"
+        self.quality_slider.setEnabled(quality_on)
+        self.quality_spin.setEnabled(quality_on)
+        self.quality_label.setEnabled(quality_on)
+
+        # AVIF 位深（已收进高级参数面板，仅 AVIF 输出可用）
+        if hasattr(self, "avif_depth_combo"):
+            avif_on = fmt == "avif"
+            self.avif_depth_label.setEnabled(avif_on)
+            self.avif_depth_combo.setEnabled(avif_on)
+
+        # 高级参数（当前格式面板）
+        for s in self._current_adv_schema():
             check, val_w, _ = self._adv_widgets[s["key"]]
             enabled = mode in s["modes"]
             if s["key"] == "num_threads":
@@ -8780,7 +9253,48 @@ class MainWindow(QMainWindow):
             check.setEnabled(enabled)
             if val_w is not None:
                 val_w.setEnabled(enabled and check.isChecked())
+        self.reset_adv_button.setEnabled(bool(self._current_adv_schema()))
         self._update_adv_summary()
+
+    def _on_output_format_changed(self):
+        """输出格式切换：恢复该格式可用模式、切换高级参数面板并刷新提示/预览。"""
+        fmt = self._current_output_format()
+        prev = getattr(self, "_last_output_fmt", None)
+        if prev and prev != fmt:
+            pmode = self._current_encode_mode()
+            if pmode in _FORMAT_CAPS.get(prev, {}).get("modes", ()):
+                self._fmt_mode_memory[prev] = pmode
+        self._last_output_fmt = fmt
+        caps = _FORMAT_CAPS.get(fmt, _FORMAT_CAPS["jxl"])
+        desired = self._fmt_mode_memory.get(fmt, caps.get("preferred_mode", "lossy"))
+        if desired not in caps["modes"]:
+            desired = caps.get("preferred_mode", "lossy")
+        if self._current_encode_mode() != desired:
+            radio = {"lossy": self.lossy_radio,
+                     "lossless": self.lossless_radio,
+                     "lossless_jpeg": self.lossless_jpeg_radio}[desired]
+            radios = (self.lossy_radio, self.lossless_radio, self.lossless_jpeg_radio)
+            for r in radios:
+                r.blockSignals(True)
+            radio.setChecked(True)
+            for r in radios:
+                r.blockSignals(False)
+        self._switch_adv_panel(fmt)
+        self._refresh_encoding_controls()
+        self._update_format_hint()
+        self._update_discard_checkbox_state()
+        self._update_cmd_preview()
+        self._save_jxl_output()
+
+    def _on_encode_mode_changed(self):
+        # 勾选『自定义命令』时编码参数已被整体置灰，不随编码模式变化重新启用。
+        if self.custom_cmd_check.isChecked():
+            self._set_encoding_controls_disabled()
+            return
+        self._refresh_encoding_controls()
+        self._update_format_hint()
+        if getattr(self, "_jxl_loading", False):
+            return
         self._update_cmd_preview()
         self._save_jxl_output()
 
@@ -8845,7 +9359,10 @@ class MainWindow(QMainWindow):
         # modes are mutually exclusive: only 有损 uses --quality; 无损 forces
         # distance 0; JPG 无损重编码 adds --lossless_jpeg=1. Effort is shared.
         mode = self._current_encode_mode()
-        effort = int(self.effort_combo.currentText())
+        _fmt_now = self._current_output_format()
+        _speed_now = self._current_speed_value()
+        effort = int(_speed_now) if (
+            _fmt_now == "jxl" and _speed_now is not None) else 7
         quality = self.quality_spin.value()
         if mode == "lossy":
             distance, quality_arg, lossless_jpeg = None, quality, False
@@ -8904,11 +9421,8 @@ class MainWindow(QMainWindow):
             if mode == "lossless_jpeg" and not _is_jpeg(src):
                 skipped.append(src)
                 continue
-            # JPEG 输出格式仅支持 JXL 输入：djxl 重建 JPG 只对「JPEG 无损转码的
-            # JXL」成立，非 JXL 文件（普通图片/其他格式）无法通过 djxl 重建为 JPG。
-            if out_fmt == "jpg" and not src.lower().endswith(".jxl"):
-                skipped_jpg.append(src)
-                continue
+            # JPEG 输出：JXL 且可无损重建时由 djxl 比特级还原原 JPG；其余输入
+            # （含非 JXL 及不可重建的 JXL）统一由 cjpegli 重新编码。
             # JPEG 输出 + 非自定义命令：校验该 JXL 是否能比特级重建为原 JPG。
             # 不可重建者按开关决定：A 模式直接跳过；B 模式留入 jobs（将以解码
             # 重编码方式输出），并在下方弹一次确认。
@@ -9013,14 +9527,15 @@ class MainWindow(QMainWindow):
         # 策略 A：高位深图像挂动作但当前环境/格式无法保位深时，整批只弹一次确认框，
         # 由用户决定是否降采样到 8-bit（不逐文件弹窗打断批次；确认后仍会逐文件记警告）。
         if actions and not custom_cmd:
-            _unpreservable_hi = pipeline.unsaveable_high_depth_count(jobs)
+            _unpreservable_hi = pipeline.unsaveable_high_depth_count(
+                jobs, avif_depth=self._current_avif_depth())
             if _unpreservable_hi:
                 box = QMessageBox(self)
                 box.setIcon(QMessageBox.Question)
                 box.setWindowTitle(i18n.t("高位深图像处理确认"))
                 box.setText(
-                    i18n.t("检测到 %d 张高位深图像，当前环境无法保持其高位深（可能未安装 numpy，"
-                           "或源格式不支持无损高位深读取）。\n\n"
+                    i18n.t("检测到 %d 张高位深图像，当前环境或目标输出格式无法保持其高位深"
+                           "（可能未安装 numpy、源格式不支持无损高位深读取，或目标格式仅支持 8-bit）。\n\n"
                            "继续转换将把这部分图像降采样到 8-bit 后再处理，高位深（HDR）数据不可逆丢失。\n\n"
                            "是否继续？") % _unpreservable_hi
                 )
@@ -9111,6 +9626,7 @@ class MainWindow(QMainWindow):
                 and self.decode_threads_check.isChecked()
             ),
             "out_fmt": out_fmt,
+            "avif_depth": self._current_avif_depth(),
             "delete_original": self.delete_original_check.isChecked(),
             "discard_if_larger": self.discard_if_larger_check.isChecked(),
             "preserve_ctime": self.preserve_ctime_check.isChecked(),
@@ -9347,32 +9863,46 @@ class MainWindow(QMainWindow):
         self._convert_worker.request_force_stop()
 
     def _current_output_format(self):
-        """返回输出格式键：jxl / png / jpg（按 format_combo 当前文本判断）。
-
-        与 :meth:`_build_output_path` 共用同一判定，避免扩展名推导逻辑散落多处。
-        """
+        """返回输出格式键：jxl / png / jpg / webp / avif / bmp（按下拉文本判断）。"""
         lower = self.format_combo.currentText().lower()
+        if "webp" in lower:
+            return "webp"
+        if "avif" in lower:
+            return "avif"
+        if "bmp" in lower:
+            return "bmp"
         if "jpg" in lower:
             return "jpg"
         if "png" in lower:
             return "png"
         return "jxl"
 
+    def _current_avif_depth(self):
+        """当前选定的 AVIF 输出位深（8 / 10 / 12）。"""
+        combo = getattr(self, "avif_depth_combo", None)
+        if combo is None:
+            return 8
+        txt = combo.currentText()
+        for d in (8, 10, 12):
+            if txt.startswith(str(d)):
+                return d
+        return 8
+
     def _update_format_hint(self):
-        """选择「JPEG」输出时在下拉框右侧显示限制提示，其余格式隐藏。"""
-        self.format_hint_label.setVisible(
-            self._current_output_format() == "jpg"
-        )
+        """切换输出格式/编码模式时刷新格式右侧提示（JPG 说明 / AVIF 无损警告）。"""
+        fmt = self._current_output_format()
+        self.format_hint_label.setVisible(fmt == "jpg")
+        avif_lossless = (
+            fmt == "avif" and self._current_encode_mode() == "lossless")
+        if hasattr(self, "avif_lossless_hint_label"):
+            self.avif_lossless_hint_label.setVisible(avif_lossless)
 
     def _build_output_path(self, src):
         base, _ = os.path.splitext(src)
-        lower = self.format_combo.currentText().lower()
-        if "jpg" in lower:
-            out_ext = ".jpg"
-        elif "png" in lower:
-            out_ext = ".png"
-        else:
-            out_ext = ".jxl"
+        out_ext = {
+            "jxl": ".jxl", "png": ".png", "jpg": ".jpg",
+            "webp": ".webp", "avif": ".avif", "bmp": ".bmp",
+        }.get(self._current_output_format(), ".jxl")
 
         # 保留原始扩展名（高级参数，默认关闭）：开启后输出文件沿用输入的扩展名，
         # 而非按输出格式推导（如 .jxl/.png/.jpg）。输入无扩展名时回退到格式推导值。
@@ -9611,7 +10141,7 @@ class ConvertWorker(QThread):
                  adv_disable_dual_queue=False, flat_pool_cap=DEFAULT_FLAT_POOL_CAP,
                  decode_threads_enabled=False,
              out_fmt="jxl", discard_if_larger=False,
-             delete_original=False,
+             delete_original=False, avif_depth=8,
              preserve_ctime=False, preserve_mtime=False,
              high_depth_policy=pipeline.DEFAULT_HIGH_DEPTH_POLICY):
         super().__init__()
@@ -9642,9 +10172,11 @@ class ConvertWorker(QThread):
         # 输出格式键（jxl / png / jpg），供 _encode_tag 在解码/重建路径下
         # 返回正确的重建标签，避免误用 JXL 编码标签（如 [VarDCT, q90]）。
         self._out_fmt = out_fmt
+        # AVIF 输出位深（8/10/12；仅 out_fmt == "avif" 时生效）。
+        self.avif_depth = avif_depth
         # 删除原文件：勾选时，成功转换的源文件在批处理结束后由主线程移入回收站。
         self.delete_original = delete_original
-        # 编码结果更大时丢弃输出（保留原文件）：仅 JXL 输出生效；PNG/JPEG 不适用。
+        # 编码结果更大时丢弃输出（保留原文件）：对所有输出格式生效。
         self.discard_if_larger = discard_if_larger
         # 保持时间戳：成功转换后是否把输出文件的时间属性还原为与原文件一致。
         self.preserve_ctime = preserve_ctime
@@ -9662,6 +10194,28 @@ class ConvertWorker(QThread):
         # 大图像素地板：优先读 QSettings 校准值（tools/calibrate_floor.py 写入），
         # 否则回退到按 CPU 核数的启发式估计。分类时用于「绝对值」闸门。
         self.big_image_floor_px = read_big_image_floor_px(self._effective_cores())
+
+    def _target_opts(self):
+        """非 JXL 目标编码器（JPEGLI/WebP/AVIF/BMP）所需参数。
+
+        ``lossless`` 由 UI 的「无损」模式（distance == 0）或 JPG 无损重编码模式
+        （lossless_jpeg）推断；``quality`` 在无损模式下取 100（供 JPEGLI/回退用）。
+        """
+        lossless = (self.distance == 0) or bool(self.lossless_jpeg)
+        if self.quality is not None:
+            q = int(self.quality)
+        else:
+            q = 100 if lossless else 90
+        return {
+            "quality": q,
+            "lossless": lossless,
+            "avif_depth": int(getattr(self, "avif_depth", 8) or 8),
+            "priority": self.priority,
+            "num_threads": getattr(self, "_per_file_threads", None),
+            # 非 JXL 目标的高级参数（键名与对应后端 build_args 参数一致）；
+            # JXL 目标的参数已由 _encode_kwargs 透传，无需重复。
+            "advanced": dict(self.advanced) if getattr(self, "_out_fmt", "jxl") != "jxl" else {},
+        }
 
     def _encode_kwargs(self):
         """Encode keyword arguments shared by every cjxl invocation."""
@@ -9753,8 +10307,25 @@ class ConvertWorker(QThread):
         # 输出格式非 JXL（PNG / JPEG）走解码/重建路径，不经过 cjxl 编码，
         # 不应显示 JXL 的编码标签（如 [VarDCT, q90]），否则会误导。
         out_fmt = getattr(self, "_out_fmt", "jxl")
+        lossless_t = (self.distance == 0) or bool(self.lossless_jpeg)
         if out_fmt == "jpg":
-            return i18n.t("[JPEG 重建]")
+            q = self.quality
+            if q is None:
+                q = 100 if lossless_t else 90
+            return "[JPEGLI, q%d]" % int(q)
+        if out_fmt == "webp":
+            if lossless_t:
+                return "[WebP, lossless]"
+            q = 90 if self.quality is None else int(self.quality)
+            return "[WebP, q%d]" % q
+        if out_fmt == "avif":
+            d = int(getattr(self, "avif_depth", 8) or 8)
+            if lossless_t:
+                return "[AVIF, lossless, %dbit]" % d
+            q = 90 if self.quality is None else int(self.quality)
+            return "[AVIF, q%d, %dbit]" % (q, d)
+        if out_fmt == "bmp":
+            return "[BMP]"
         if out_fmt == "png":
             return i18n.t("[PNG 重建]")
         # 高级参数 -d 会覆盖基础 distance，两者取其一。以下仅 JXL 输出生效。
@@ -9800,6 +10371,7 @@ class ConvertWorker(QThread):
             src, out_path, out_is_jxl, actions, tmp_files,
             decode_kwargs=self._decode_kwargs(), encode_kwargs=self._encode_kwargs(),
             warnings=warnings, high_depth_policy=self.high_depth_policy,
+            target_opts=self._target_opts(),
         )
         return res[0], res[1], res.tag
 
@@ -9813,6 +10385,7 @@ class ConvertWorker(QThread):
             src, out_path, tmp_files, encode_kwargs=self._encode_kwargs(),
             warnings=warnings, stopped_fn=lambda: self._stopped,
             high_depth_policy=self.high_depth_policy,
+            target_opts=self._target_opts(),
         )
         return res[0], res[1], res.tag
 
@@ -10087,6 +10660,9 @@ class ConvertWorker(QThread):
                         src, out_path, out_is_jxl,
                         encode_kwargs=self._encode_kwargs(),
                         decode_kwargs=self._decode_kwargs(),
+                        target_opts=self._target_opts(),
+                        tmp_files=tmp_files, warnings=warnings,
+                        high_depth_policy=self.high_depth_policy,
                     )
                 else:
                     ok, message, tag = self._encode_source(
@@ -10111,21 +10687,20 @@ class ConvertWorker(QThread):
                 return (False, message, "", in_size, 0, True, False, warnings)
             out_size = _safe_getsize(out_path) if ok else 0
             discarded = False
-            # 编码结果更大时丢弃输出（保留原文件）：仅 JXL 输出适用。
-            # PNG/JPEG 是用户主动选定的输出格式，不能因「更大」而丢弃。
-            if (ok and self.discard_if_larger and self._out_fmt == "jxl"
+            # 编码结果更大时丢弃输出（保留原文件）：对所有输出格式生效。
+            if (ok and self.discard_if_larger
                     and in_size > 0 and out_size >= in_size):
                 try:
                     if os.path.exists(out_path):
                         os.remove(out_path)
                     discarded = True
                     self.log_signal.emit(
-                        i18n.t("编码结果较大（%d ≥ %d 字节），已丢弃 JXL 输出，保留原文件。")
+                        i18n.t("编码结果较大（%d ≥ %d 字节），已丢弃输出，保留原文件。")
                         % (out_size, in_size)
                     )
                 except OSError as exc:
                     self.log_signal.emit(
-                        i18n.t("丢弃较大 JXL 输出失败（已保留）：%s —— %s") % (out_path, exc)
+                        i18n.t("丢弃较大输出失败（已保留）：%s —— %s") % (out_path, exc)
                     )
             # 保持时间戳：成功且未丢弃时，把输出文件的时间属性还原为与原文件一致。
             # 任一失败都不影响转换结果（ok 保持 True），仅记日志；丢弃的输出已不存在。

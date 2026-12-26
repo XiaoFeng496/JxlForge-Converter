@@ -17,6 +17,7 @@ import tempfile
 
 from .. import i18n
 from .base import Backend, BackendCapabilities, DecodeResult, EncodeResult
+from . import tools as _tools
 
 # cjxl 编码时向 stderr 打印 "Encoding [<codec>, <mode>, effort: N]"，
 # 抓取方括号内的完整原文作为状态页每文件的编码模式标签。
@@ -68,8 +69,9 @@ def detect_os():
 
 
 def _tool_search_dirs():
-    """Directories to probe for a bundled libjxl copy."""
-    dirs = [os.path.dirname(sys.executable)]
+    """Directories to probe for a bundled libjxl copy（自带 jxlforge/bin 优先）。"""
+    dirs = list(_tools.bundled_bin_dirs())
+    dirs.append(os.path.dirname(sys.executable))
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
         dirs.append(meipass)

@@ -20,6 +20,26 @@ _LEGACY_SETTINGS_APP = "libjxl-gui"
 _SETTINGS_MIGRATED_KEY = "_meta/migrated_from_libjxl"
 
 
+def _tool_probe(exe, extra_args):
+    """Run a short version/usage probe on a bundled CLI tool.
+
+    Returns ``(ok, first_line)``; ok requires exit code 0 and non-empty output.
+    """
+    import subprocess
+    try:
+        r = subprocess.run(
+            [exe] + list(extra_args),
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, errors="replace", timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except Exception as exc:  # noqa: BLE001
+        return False, "%s: %s" % (type(exc).__name__, exc)
+    lines = [ln.strip() for ln in (r.stdout or "").splitlines() if ln.strip()]
+    first = lines[0] if lines else ""
+    return (r.returncode == 0 and bool(first)), (first or "no output")
+
+
 def _apply_persisted_language():
     """Load the persisted language and install it **before** the UI is built.
 
@@ -130,6 +150,69 @@ def _selftest(deep=False):
     add("numpy available (16-bit action chain; required in frozen bundle)",
         bool(_im.NUMPY_AVAILABLE) if _np_frozen else True,
         "NUMPY_AVAILABLE=%s frozen=%s" % (bool(_im.NUMPY_AVAILABLE), _np_frozen))
+
+    # 3c) 随包 CLI 工具（自带工具优先，PATH/常见目录兜底）：冻结版必须全部随包且每个
+    #     都能实际启动（版本/用法探测），抓缺 DLL、位数不对、被隔离等打包态故障。
+    from .backends import avif_cli, jpegli_cli, webp_cli
+    from .backends import jxl_cli as _jxl_cli
+    _bundled_root = os.path.normcase(os.path.join(
+        getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))),
+        "jxlforge", "bin"))
+    _tool_specs = [
+        ("cjxl", lambda: converter.find_tool("cjxl"), ["--version"]),
+        ("djxl", lambda: converter.find_tool("djxl"), ["--version"]),
+        ("jxlinfo", lambda: _jxl_cli.find_jxlinfo(), ["-h"]),
+        ("cjpegli", lambda: jpegli_cli.find_tool("cjpegli"), ["-h"]),
+        ("djpegli", lambda: jpegli_cli.find_tool("djpegli"), ["-h"]),
+        ("cwebp", lambda: webp_cli.find_tool("cwebp"), ["-version"]),
+        ("dwebp", lambda: webp_cli.find_tool("dwebp"), ["-version"]),
+        ("avifenc", lambda: avif_cli.find_tool("avifenc"), ["--version"]),
+        ("avifdec", lambda: avif_cli.find_tool("avifdec"), ["--version"]),
+    ]
+    _resolved = {}
+    _missing_tools = []
+    _outside_bundle = []
+    for _name, _finder, _probe_args in _tool_specs:
+        try:
+            _path = _finder()
+        except Exception:  # noqa: BLE001
+            _path = None
+        _resolved[_name] = _path
+        if not _path:
+            _missing_tools.append(_name)
+        elif _np_frozen and not os.path.normcase(os.path.abspath(_path)).startswith(
+                _bundled_root + os.sep):
+            _outside_bundle.append("%s=%s" % (_name, _path))
+    if _np_frozen:
+        add("bundled CLI tools present (jpegli/webp/avif/libjxl)",
+            not _missing_tools,
+            "" if not _missing_tools else "missing=%s" % ",".join(_missing_tools))
+        add("bundled CLI tools preferred over PATH",
+            not _outside_bundle,
+            "" if not _outside_bundle else "outside=%s" % "; ".join(_outside_bundle))
+    else:
+        add("bundled CLI tools present (jpegli/webp/avif/libjxl)",
+            True, "src mode: present=%s missing=%s"
+            % (",".join(n for n, p in _resolved.items() if p) or "none",
+               ",".join(_missing_tools) or "none"))
+
+    _probe_failures = []
+    _versions = []
+    for _name, _finder, _probe_args in _tool_specs:
+        _path = _resolved.get(_name)
+        if not _path:
+            if _np_frozen:
+                _probe_failures.append("%s: not found" % _name)
+            continue
+        _okp, _line = _tool_probe(_path, _probe_args)
+        if _okp:
+            _versions.append("%s=%s" % (_name, _line))
+        else:
+            if _np_frozen:
+                _probe_failures.append("%s: %s" % (_name, _line))
+    add("bundled CLI tools respond (version/usage probe)",
+        (not _probe_failures) if _np_frozen else True,
+        "; ".join(_probe_failures) if _probe_failures else " | ".join(_versions))
 
     # 4) 端到端转换管线：cjxl 与 djxl 都在才跑；否则整体标记 SKIP。
     if found["cjxl"] and found["djxl"]:

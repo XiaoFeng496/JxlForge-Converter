@@ -99,6 +99,18 @@ def main():
             return 1
 
     os.chdir(REPO)
+    # 收集随包白名单 CLI 工具（libjxl / jpegli / libwebp / libavif / VCRUNTIME）。
+    # 放在移开旧 dist 之后、PyInstaller 之前：缺工具时不会毁坏已有产物。
+    vendor_bin = os.path.join(HERE, "vendor_bin")
+    print("[准备] 收集随包命令工具（jpegli / libwebp / libavif / libjxl）...")
+    log("stage_tools 开始")
+    rc_stage = subprocess.run([py, os.path.join(HERE, "stage_tools.py"),
+                               "--dest", vendor_bin]).returncode
+    log("stage_tools rc=%d" % rc_stage)
+    if rc_stage != 0:
+        print("[失败] 随包工具不完整，已中止打包（详见上方缺失清单）。")
+        return rc_stage
+
     log("开始 PyInstaller ...")
     print("[构建] 正在用 PyInstaller 打包（约 1 分钟）...")
     rc = subprocess.run([
