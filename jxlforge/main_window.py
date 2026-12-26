@@ -3066,10 +3066,6 @@ _ADVANCED_SCHEMA_WEBP = [
                  ("icon", "图标 (icon)"), ("text", "文本 (text)")],
      "group": "WebP 编码", "modes": ("lossy",),
      "tip": "-preset：按场景预设一组压缩参数（必须最先应用，覆盖其它默认值）。"},
-    {"key": "target_size_kb", "label": "目标文件大小 (KB, -size)",
-     "kind": "int", "default": 128, "min": 1, "max": 1048576,
-     "group": "WebP 编码", "modes": ("lossy",),
-     "tip": "-size：目标文件大小（单位 KB）；cwebp 会朝该大小调节压缩，仅支持有损模式。"},
     {"key": "alpha_q", "label": "透明度压缩质量 (-alpha_q)",
      "kind": "int", "default": 100, "min": 0, "max": 100,
      "group": "WebP 质量", "modes": ("lossy", "lossless"),
@@ -3132,8 +3128,8 @@ _FORMAT_CAPS = {
     "jpg": {"modes": ("lossy",), "speed": False, "quality": True,
             "has_command": True, "metadata": True, "icc": True,
             "preferred_mode": "lossy"},
-    "webp": {"modes": ("lossy", "lossless"), "speed": True, "quality": True,
-             "has_command": True, "metadata": True, "icc": True,
+    "webp": {"modes": ("lossy", "lossless", "target_size"), "speed": True,
+             "quality": True, "has_command": True, "metadata": True, "icc": True,
              "preferred_mode": "lossy"},
     "avif": {"modes": ("lossy", "lossless"), "speed": True, "quality": True,
              "has_command": True, "metadata": True, "icc": True,
@@ -3157,7 +3153,7 @@ _SPEED_SPECS = {
             "modes": ("lossy", "lossless", "lossless_jpeg")},
     "webp": {"label": "压缩方法 (-m)：", "min": 0, "max": 6,
              "defaults": {"lossy": 4, "lossless": 6},
-             "modes": ("lossy", "lossless")},
+             "modes": ("lossy", "lossless", "target_size")},
     "avif": {"label": "编码速度 (-s)：", "min": 0, "max": 10, "default": 6,
              "modes": ("lossy", "lossless")},
     "png": {"label": "压缩等级 (compress_level)：", "min": 0, "max": 9,
@@ -4142,14 +4138,18 @@ class MainWindow(QMainWindow):
         self.lossless_jpeg_radio = QRadioButton(i18n.t("JPG 无损重编码"))
         # 命令行标志保持字面（与 COMMAND_TEMPLATE 同理），不进字典、不翻译。
         self.lossless_jpeg_radio.setToolTip("--lossless_jpeg=1")
+        # WebP 专属模式：选中后下方质量条换成「目标文件大小 (KB, -size)」输入框。
+        self.target_size_radio = QRadioButton(i18n.t("目标文件大小"))
         self.lossy_radio.setChecked(True)
         self.encode_mode_group = QButtonGroup(self)
         self.encode_mode_group.addButton(self.lossy_radio)
         self.encode_mode_group.addButton(self.lossless_radio)
         self.encode_mode_group.addButton(self.lossless_jpeg_radio)
+        self.encode_mode_group.addButton(self.target_size_radio)
         mode_row.addWidget(self.lossy_radio)
         mode_row.addWidget(self.lossless_radio)
         mode_row.addWidget(self.lossless_jpeg_radio)
+        mode_row.addWidget(self.target_size_radio)
         mode_row.addStretch(1)
         # 速度/质量权衡（压缩级别）与编码模式同一行右对齐：随格式切换为
         # --effort / -m / -s / compress_level。此前「右侧被裁掉一截」的根因是
@@ -4180,7 +4180,23 @@ class MainWindow(QMainWindow):
         self.quality_spin.valueChanged.connect(self.quality_slider.setValue)
         qual_row.addWidget(self.quality_slider, stretch=1)
         qual_row.addWidget(self.quality_spin)
+        # 保持与原先一致的 addLayout(qual_row)：不要套 QWidget 容器。
+        # 容器默认带 (9,9,9,9) 内边距，且会改变 enc_layout 对行高/宽度的分配
+        # （质量条缩进、滑块被拉长、行高变大）。显隐直接作用于子控件即可。
         enc_layout.addLayout(qual_row)
+
+        # WebP「目标文件大小」模式：替换上方质量条，只有输入框、不显示拖拽条。
+        target_size_row = QHBoxLayout()
+        self.target_size_label = QLabel(i18n.t("目标文件大小 (KB, -size)："))
+        target_size_row.addWidget(self.target_size_label)
+        self.target_size_spin = QSpinBox()
+        self.target_size_spin.setRange(1, 1048576)
+        self.target_size_spin.setValue(128)
+        self.target_size_spin.setToolTip(i18n.t(
+            "-size：目标文件大小（单位 KB）；cwebp 会朝该大小调节压缩，仅支持有损模式。"))
+        target_size_row.addWidget(self.target_size_spin)
+        target_size_row.addStretch(1)
+        enc_layout.addLayout(target_size_row)
 
         # ---- 高级参数（可折叠分组，默认收起；基础参数一律不动）----
         self._build_advanced_ui(enc_layout)
@@ -4196,6 +4212,12 @@ class MainWindow(QMainWindow):
         )
         self.lossless_jpeg_radio.toggled.connect(
             lambda _=None: self._on_encode_mode_changed()
+        )
+        self.target_size_radio.toggled.connect(
+            lambda _=None: self._on_encode_mode_changed()
+        )
+        self.target_size_spin.valueChanged.connect(
+            lambda _=None: (self._save_jxl_output(), self._update_cmd_preview())
         )
         # Persist any manual change to quality / effort immediately, and keep
         # the command preview (when not in custom-command mode) in sync.
@@ -4357,10 +4379,20 @@ class MainWindow(QMainWindow):
         self.on_exist_combo.currentTextChanged.connect(
             lambda _=None: self._save_jxl_output()
         )
-        # 「编码结果更大时丢弃输出（保留原文件）」：对所有输出格式生效。勾选后，
+        # 第 2 行起「选项」区分左右两列：左列放较长的选项及其子项（拿走剩余宽度），
+        # 右列放 4 个时间/元数据开关（每行 1 个，按内容自适应宽度）。
+        # spacing 须与 options_layout/done_layout 一致（6px）：QBoxLayout.addLayout
+        # 会把父布局 spacing 传播给尚未显式设 spacing 的子布局，设成 12 会让
+        # 两列内部行距翻倍。
+        opt_columns = QHBoxLayout()
+        opt_columns.setSpacing(6)
+        opt_left = QVBoxLayout()
+        opt_right = QVBoxLayout()
+
+        # 「编码结果更大时丢弃输出」：对所有输出格式生效。勾选后，
         # 当输出字节数 ≥ 原文件时，丢弃该无用输出、保留原文件；否则照常保留输出。
         # 默认不勾选。
-        self.discard_if_larger_check = QCheckBox(i18n.t("编码结果更大时丢弃输出（保留原文件）"))
+        self.discard_if_larger_check = QCheckBox(i18n.t("编码结果更大时丢弃输出"))
         self.discard_if_larger_check.setToolTip(
             i18n.t("勾选后，当输出文件不小于原文件时，丢弃该输出并保留原文件"
             "（转换无收益）。对所有输出格式生效。")
@@ -4368,7 +4400,7 @@ class MainWindow(QMainWindow):
         self.discard_if_larger_check.toggled.connect(
             lambda _=None: self._save_jxl_output()
         )
-        options_layout.addWidget(self.discard_if_larger_check)
+        opt_left.addWidget(self.discard_if_larger_check)
 
         # 「保留文件夹结构」+ 子选项「保留上级目录」：仅「自定义文件夹」输出模式生效
         # （「原文件夹」模式下输出本就落在源文件各自所在目录，结构天然保留，无需此选项）。
@@ -4385,7 +4417,7 @@ class MainWindow(QMainWindow):
                 self._update_structure_checkbox_state(),
             )
         )
-        options_layout.addWidget(self.structure_check)
+        opt_left.addWidget(self.structure_check)
 
         _parent_row = QHBoxLayout()
         _parent_row.addSpacing(20)  # 视觉缩进，表明其为「保留文件夹结构」的子选项
@@ -4399,13 +4431,11 @@ class MainWindow(QMainWindow):
             lambda _=None: self._save_jxl_output()
         )
         _parent_row.addWidget(self.parent_check)
-        options_layout.addLayout(_parent_row)
+        opt_left.addLayout(_parent_row)
 
         # 「保持原创建时间」/「保持原修改时间」：勾选后，成功转换的输出文件
         # 将继承原文件的对应时间戳（而非使用转换当天的当前时间）。默认不勾选。
-        # 两项语义成对，合并到同一行以节省垂直空间（窗口默认高度有限）。
-        _ts_row = QHBoxLayout()
-        _ts_row.setSpacing(24)
+        # 两项语义成对，在右列各占一行。
         self.preserve_ctime_check = QCheckBox(i18n.t("保持原创建时间"))
         self.preserve_ctime_check.setToolTip(
             i18n.t("勾选后，成功转换的输出文件将保留原文件的创建时间"
@@ -4414,7 +4444,7 @@ class MainWindow(QMainWindow):
         self.preserve_ctime_check.toggled.connect(
             lambda _=None: self._save_jxl_output()
         )
-        _ts_row.addWidget(self.preserve_ctime_check)
+        opt_right.addWidget(self.preserve_ctime_check)
 
         self.preserve_mtime_check = QCheckBox(i18n.t("保持原修改时间"))
         self.preserve_mtime_check.setToolTip(
@@ -4424,9 +4454,7 @@ class MainWindow(QMainWindow):
         self.preserve_mtime_check.toggled.connect(
             lambda _=None: self._save_jxl_output()
         )
-        _ts_row.addWidget(self.preserve_mtime_check)
-        _ts_row.addStretch(1)
-        options_layout.addLayout(_ts_row)
+        opt_right.addWidget(self.preserve_mtime_check)
 
         # 大一统「保留元数据 / 保留颜色配置」开关（类似 XnConvert，对所有格式生效）：
         # 默认均勾选，尽量保留输入的 EXIF/XMP 等元数据与 ICC 颜色配置；
@@ -4436,7 +4464,7 @@ class MainWindow(QMainWindow):
         self.keep_metadata_check.setToolTip(i18n.t(
             "勾选后尽量保留输入的 EXIF/XMP 等元数据；取消勾选则从输出剥离元数据。"))
         self.keep_metadata_check.toggled.connect(self._on_keep_meta_icc_changed)
-        options_layout.addWidget(self.keep_metadata_check)
+        opt_right.addWidget(self.keep_metadata_check)
 
         self.keep_icc_check = QCheckBox(i18n.t("保留颜色配置"))
         self.keep_icc_check.setChecked(True)
@@ -4444,11 +4472,11 @@ class MainWindow(QMainWindow):
             "勾选后尽量保留输入的 ICC 颜色配置；取消勾选则剥离颜色配置"
             "（按目标格式默认色彩空间解释）。"))
         self.keep_icc_check.toggled.connect(self._on_keep_meta_icc_changed)
-        options_layout.addWidget(self.keep_icc_check)
+        opt_right.addWidget(self.keep_icc_check)
 
         # 「删除原文件」：勾选后，转换成功的原文件在批处理结束后移入回收站，
         # 失败的源文件保持不变。默认不勾选（保守，避免误删）。
-        self.delete_original_check = QCheckBox(i18n.t("删除原文件（成功转换后移入回收站）"))
+        self.delete_original_check = QCheckBox(i18n.t("删除原文件"))
         self.delete_original_check.setToolTip(
             i18n.t("勾选后，成功转换的原文件将在转换结束后移入系统回收站；"
             "转换失败的文件不会被删除。")
@@ -4456,12 +4484,18 @@ class MainWindow(QMainWindow):
         self.delete_original_check.toggled.connect(
             lambda _=None: self._save_jxl_output()
         )
-        options_layout.addWidget(self.delete_original_check)
+        opt_left.addWidget(self.delete_original_check)
+
+        # 第 1 行的「当输出文件已经存在时：」独占整行，第 2 行起左右分列。
+        # 右列后加一段固定留白，避免右列紧贴分组框右边框、比例失衡。
+        opt_columns.addLayout(opt_left, 1)
+        opt_columns.addLayout(opt_right)
+        opt_columns.addSpacing(28)
+        options_layout.addLayout(opt_columns)
 
         # ---- 转换完毕之后的后处理动作 ----
         # 与「选项」组水平并排：利用「选项」组原本独占整行时在右侧留下的空白，
-        # 避免整页过宽或另起一行。两组均按自身内容宽度紧凑显示，行尾的
-        # addStretch 把剩余空间推到最右，从而「压缩」了选项区右侧的空白。
+        # 避免整页过宽或另起一行。
         done_group = QGroupBox(i18n.t("转换完毕之后"))
         done_group.setAutoFillBackground(False)
         done_layout = QVBoxLayout(done_group)
@@ -4501,11 +4535,11 @@ class MainWindow(QMainWindow):
         )
         done_layout.addWidget(self.exit_after_check)
         # 末尾 addStretch(1)：把 4 个复选框全部顶到顶部，剩余垂直空间全部沉底，
-        # 强制「从上到下自然排列、不做垂直均分」（分组框被 50/50 撑高时也不会被拉散）。
+        # 强制「从上到下自然排列、不做垂直均分」（分组框被撑高时也不会被拉散）。
         done_layout.addStretch(1)
 
-        # 「选项」组与「转换完毕之后」组左右各占一半（1:1 均分整行宽度）。
-        # 两者都带 stretch=1、行尾不再 addStretch，从而严格左右对半、不向任一侧偏。
+        # 「选项」组与「转换完毕之后」组左右各占一半（1:1 均分整行宽度）：
+        # 不让「选项」组 stretch 独占剩余宽度，以免其内部两列间距被拉长。
         # 「转换完毕之后」组内的复选框已在 done_layout 末尾 addStretch 顶到顶部，
         # 自上而下自然排列，分组框被撑高时也绝不均分。
         options_done_row = QHBoxLayout()
@@ -4566,25 +4600,8 @@ class MainWindow(QMainWindow):
             panel.setAutoFillBackground(False)
             pl = QVBoxLayout(panel)
             pl.setContentsMargins(0, 0, 0, 0)
-            if fmt == "avif":
-                # AVIF 输出位深收进高级参数：放在 AVIF 面板顶部，随面板切换显隐，
-                # 无需勾选任何复选框即生效（16-bit 源最高只能到 12-bit）。
-                depth_row = QHBoxLayout()
-                self.avif_depth_label = QLabel(i18n.t("AVIF 位深："))
-                self.avif_depth_combo = NoFlickerComboBox()
-                self.avif_depth_combo.addItems(["8-bit", "10-bit", "12-bit"])
-                self.avif_depth_combo.setCurrentIndex(0)
-                self.avif_depth_combo.setToolTip(i18n.t(
-                    "仅输出 AVIF 时生效：8-bit 兼容性最好；10/12-bit 可承载高位深（HDR）数据，"
-                    "但 16-bit 源最高只能到 12-bit。"))
-                self.avif_depth_combo.currentTextChanged.connect(
-                    lambda _=None: (self._save_jxl_output(), self._update_cmd_preview())
-                )
-                depth_row.addWidget(self.avif_depth_label)
-                depth_row.addWidget(self.avif_depth_combo)
-                depth_row.addStretch(1)
-                pl.addLayout(depth_row)
-            self._format_adv_widgets[fmt] = self._build_schema_widgets(schema, pl)
+            self._format_adv_widgets[fmt] = self._build_schema_widgets(
+                schema, pl, fmt=fmt)
             self._adv_panels[fmt] = panel
             self._adv_content_layout.addWidget(panel)
             panel.setVisible(False)
@@ -4617,7 +4634,7 @@ class MainWindow(QMainWindow):
         self._update_adv_summary()
         self._update_cmd_preview()
 
-    def _build_schema_widgets(self, schema, parent_layout):
+    def _build_schema_widgets(self, schema, parent_layout, fmt=None):
         """按 schema 生成一块格式面板的控件，返回 key -> (check, val_w, schema)。"""
         widgets = {}
         if not schema:
@@ -4637,6 +4654,24 @@ class MainWindow(QMainWindow):
             sb = QGroupBox(i18n.t(sg))
             sb.setAutoFillBackground(False)
             sub_layouts[sg] = QVBoxLayout(sb)
+            if fmt == "avif" and sg == "AVIF 编码":
+                # AVIF 输出位深放在「AVIF 编码」框内顶部，随面板切换显隐，
+                # 无需勾选任何复选框即生效（16-bit 源最高只能到 12-bit）。
+                depth_row = QHBoxLayout()
+                self.avif_depth_label = QLabel(i18n.t("AVIF 位深："))
+                self.avif_depth_combo = NoFlickerComboBox()
+                self.avif_depth_combo.addItems(["8-bit", "10-bit", "12-bit"])
+                self.avif_depth_combo.setCurrentIndex(0)
+                self.avif_depth_combo.setToolTip(i18n.t(
+                    "仅输出 AVIF 时生效：8-bit 兼容性最好；10/12-bit 可承载高位深（HDR）数据，"
+                    "但 16-bit 源最高只能到 12-bit。"))
+                self.avif_depth_combo.currentTextChanged.connect(
+                    lambda _=None: (self._save_jxl_output(), self._update_cmd_preview())
+                )
+                depth_row.addWidget(self.avif_depth_label)
+                depth_row.addWidget(self.avif_depth_combo)
+                depth_row.addStretch(1)
+                sub_layouts[sg].addLayout(depth_row)
             grid.addWidget(sb, i // 2, i % 2)
         for s in schema:
             row = QHBoxLayout()
@@ -4753,6 +4788,9 @@ class MainWindow(QMainWindow):
                 adv["speed"] = speed
             elif fmt == "png":
                 adv["compress_level"] = speed
+        # WebP「目标文件大小」模式：从主参数区输入框收集 -size 参数。
+        if fmt == "webp" and mode == "target_size":
+            adv["target_size_kb"] = self.target_size_spin.value()
         return adv
 
     def _on_any_adv_changed(self, *_):
@@ -4909,9 +4947,12 @@ class MainWindow(QMainWindow):
         self.lossy_radio.setEnabled(False)
         self.lossless_radio.setEnabled(False)
         self.lossless_jpeg_radio.setEnabled(False)
+        self.target_size_radio.setEnabled(False)
         self.effort_combo.setEnabled(False)
         self.quality_slider.setEnabled(False)
         self.quality_spin.setEnabled(False)
+        self.target_size_label.setEnabled(False)
+        self.target_size_spin.setEnabled(False)
         if hasattr(self, "avif_depth_combo"):
             self.avif_depth_label.setEnabled(False)
             self.avif_depth_combo.setEnabled(False)
@@ -4942,6 +4983,7 @@ class MainWindow(QMainWindow):
         self.lossy_radio.setEnabled(True)
         self.lossless_radio.setEnabled(True)
         self.lossless_jpeg_radio.setEnabled(True)
+        self.target_size_radio.setEnabled(True)
         self.effort_combo.setEnabled(True)
         if hasattr(self, "avif_depth_combo"):
             self.avif_depth_label.setEnabled(True)
@@ -6237,6 +6279,7 @@ class MainWindow(QMainWindow):
         settings.beginGroup("jxl_output")
         settings.setValue("mode", self._current_encode_mode())
         settings.setValue("quality", self.quality_spin.value())
+        settings.setValue("target_size_kb", self.target_size_spin.value())
         # 各格式「速度/质量权衡」取值：JXL 沿用旧键 effort，其余按格式/模式独立存。
         self._sync_speed_memory()
         settings.setValue("effort", str(self._speed_memory.get("jxl", 7)))
@@ -6320,6 +6363,10 @@ class MainWindow(QMainWindow):
         quality = int(settings.value("quality", 90))
         # 先恢复各格式「速度/质量权衡」取值，恢复模式/格式时控件即可取到。
         self._load_speed_memory(settings)
+        if mode == "target_size":
+            # WebP 专属模式：先记入格式模式记忆，待下方恢复输出格式为 WebP 时
+            # 由 _on_output_format_changed 选中（此刻默认格式仍为 JXL）。
+            self._fmt_mode_memory["webp"] = "target_size"
         if mode == "lossless":
             self.lossless_radio.setChecked(True)
         elif mode == "lossless_jpeg":
@@ -6334,6 +6381,11 @@ class MainWindow(QMainWindow):
         # its value so returning to 有損 reuses it.
         self.quality_spin.setValue(quality)
         self.quality_slider.setValue(quality)
+        try:
+            self.target_size_spin.setValue(
+                int(settings.value("target_size_kb", 128)))
+        except (TypeError, ValueError):
+            self.target_size_spin.setValue(128)
         # 恢复输出格式（JXL / PNG / JPG）。findText 校验避免脏 ini 触发异常。
         fmt = settings.value("output_format", "JPEG XL (*.jxl)")
         if self.format_combo.findText(fmt) >= 0:
@@ -9148,6 +9200,8 @@ class MainWindow(QMainWindow):
             return "lossless"
         if self.lossless_jpeg_radio.isChecked():
             return "lossless_jpeg"
+        if self.target_size_radio.isChecked():
+            return "target_size"
         return "lossy"
 
     def _current_format_caps(self):
@@ -9291,15 +9345,37 @@ class MainWindow(QMainWindow):
             return
         if not hasattr(self, "encode_mode_label"):
             return
+        fmt = self._current_output_format()
         caps = self._current_format_caps()
-        mode = self._current_encode_mode()
+        tmp_mode = self._current_encode_mode()
+        # 条件显隐（与启用/禁用分离，自定义命令模式下也保持正确可见性）：
+        # - JPG 无损重编码仅 JXL 输出显示；
+        # - 不支持压缩级别调整的格式（JPG/BMP）直接隐藏压缩级别控件；
+        # - 仅 WebP 显示「目标文件大小」模式，选中时质量条换成文件大小输入框。
+        self.lossless_jpeg_radio.setVisible(fmt == "jxl")
+        show_speed = bool((_SPEED_SPECS.get(fmt) or {}).get("min") is not None
+                          and caps.get("speed"))
+        self.effort_label.setVisible(show_speed)
+        self.effort_combo.setVisible(show_speed)
+        is_target_size = fmt == "webp" and tmp_mode == "target_size"
+        self.target_size_radio.setVisible(fmt == "webp")
+        # QLayout 不能 setVisible，逐个隐藏/显示子控件；全部子控件隐藏后该行
+        # sizeHint 归零，不留空行间距，也不改变质量条原有布局结构。
+        for _qw in (self.quality_label, self.quality_slider, self.quality_spin):
+            _qw.setVisible(not is_target_size)
+        self.target_size_label.setVisible(is_target_size)
+        self.target_size_spin.setVisible(is_target_size)
+
+        mode = tmp_mode
         if mode not in caps["modes"]:
             preferred = caps.get("preferred_mode", "lossy")
             radio = {"lossy": self.lossy_radio,
                      "lossless": self.lossless_radio,
-                     "lossless_jpeg": self.lossless_jpeg_radio}.get(preferred,
-                                                                    self.lossy_radio)
-            radios = (self.lossy_radio, self.lossless_radio, self.lossless_jpeg_radio)
+                     "lossless_jpeg": self.lossless_jpeg_radio,
+                     "target_size": self.target_size_radio}.get(preferred,
+                                                                 self.lossy_radio)
+            radios = (self.lossy_radio, self.lossless_radio,
+                      self.lossless_jpeg_radio, self.target_size_radio)
             for r in radios:
                 r.blockSignals(True)
             radio.setChecked(True)
@@ -9312,6 +9388,7 @@ class MainWindow(QMainWindow):
         self.lossy_radio.setEnabled("lossy" in caps["modes"])
         self.lossless_radio.setEnabled("lossless" in caps["modes"])
         self.lossless_jpeg_radio.setEnabled("lossless_jpeg" in caps["modes"])
+        self.target_size_radio.setEnabled("target_size" in caps["modes"])
 
         # 速度/质量权衡（随格式自动切换为对应压缩级别控制参数）
         fmt = self._current_output_format()
@@ -9321,11 +9398,13 @@ class MainWindow(QMainWindow):
         self.effort_combo.setEnabled(speed_on)
         self.effort_label.setEnabled(speed_on)
 
-        # 质量
+        # 质量（目标文件大小模式下整行隐藏）
         quality_on = bool(caps.get("quality")) and mode == "lossy"
         self.quality_slider.setEnabled(quality_on)
         self.quality_spin.setEnabled(quality_on)
         self.quality_label.setEnabled(quality_on)
+        self.target_size_label.setEnabled(is_target_size)
+        self.target_size_spin.setEnabled(is_target_size)
 
         # AVIF 位深（已收进高级参数面板，仅 AVIF 输出可用）
         if hasattr(self, "avif_depth_combo"):
@@ -9378,8 +9457,10 @@ class MainWindow(QMainWindow):
         if self._current_encode_mode() != desired:
             radio = {"lossy": self.lossy_radio,
                      "lossless": self.lossless_radio,
-                     "lossless_jpeg": self.lossless_jpeg_radio}[desired]
-            radios = (self.lossy_radio, self.lossless_radio, self.lossless_jpeg_radio)
+                     "lossless_jpeg": self.lossless_jpeg_radio,
+                     "target_size": self.target_size_radio}[desired]
+            radios = (self.lossy_radio, self.lossless_radio,
+                      self.lossless_jpeg_radio, self.target_size_radio)
             for r in radios:
                 r.blockSignals(True)
             radio.setChecked(True)
@@ -9470,7 +9551,7 @@ class MainWindow(QMainWindow):
         effort = int(_speed_now) if (
             _fmt_now == "jxl" and _speed_now is not None) else 7
         quality = self.quality_spin.value()
-        if mode == "lossy":
+        if mode in ("lossy", "target_size"):
             distance, quality_arg, lossless_jpeg = None, quality, False
         elif mode == "lossless":
             distance, quality_arg, lossless_jpeg = 0, None, False

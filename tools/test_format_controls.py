@@ -23,7 +23,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QGroupBox
 from PySide6.QtCore import QCoreApplication, QSettings
 
 QSettings.setDefaultFormat(QSettings.IniFormat)
@@ -88,8 +88,8 @@ check("WebP -m 范围 0..6 默认 4",
       [w.effort_combo.itemText(i) for i in range(w.effort_combo.count())]
       == [str(i) for i in range(7)]
       and w.effort_combo.currentText() == "4")
-check("WebP 高级参数不再包含 method/metadata，新增 sharpness/target_size_kb",
-      list(w._adv_widgets.keys()) == ["preset", "target_size_kb", "alpha_q",
+check("WebP 高级参数不再包含 method/metadata/target_size_kb，新增 sharpness",
+      list(w._adv_widgets.keys()) == ["preset", "alpha_q",
                                      "sharp_yuv", "filter_strength",
                                      "sharpness"])
 check("WebP 有损模式质量可用", w.quality_spin.isEnabled())
@@ -109,8 +109,7 @@ check("WebP 无损预览包含 -lossless -m 6 -q 100",
       "-lossless -m 6 -q 100" in w.cmd_edit.text())
 check("WebP 无损 advanced 携带 method=6",
       w._collect_advanced("lossless").get("method") == 6)
-for _k in ("preset", "target_size_kb", "sharp_yuv", "filter_strength",
-           "sharpness"):
+for _k in ("preset", "sharp_yuv", "filter_strength", "sharpness"):
     check("WebP 无损模式禁用仅损参数 %s" % _k,
           not w._adv_widgets[_k][0].isEnabled())
 for _k in ("alpha_q",):
@@ -133,20 +132,26 @@ check("WebP 无损可改 -m=5（仍保留 -q 100）",
 w.lossy_radio.setChecked(True)
 _pump()
 
-# 高级参数中的 sharpness / target_size_kb 影响预览
+# 高级参数 sharpness + 编码模式「目标文件大小」影响预览
 _c, _v, _ = w._adv_widgets["sharpness"]
 _c.setChecked(True)
 _v.setValue(6)
-_c, _v, _ = w._adv_widgets["target_size_kb"]
-_c.setChecked(True)
-_v.setValue(128)
 _pump()
-check("WebP 预览包含 -sharpness 6 与 -size 131072",
-      "-sharpness 6" in w.cmd_edit.text()
-      and "-size 131072" in w.cmd_edit.text())
-check("WebP advanced 携带 sharpness/target_size_kb",
-      w._collect_advanced("lossy").get("sharpness") == 6
-      and w._collect_advanced("lossy").get("target_size_kb") == 128)
+check("WebP 预览包含 -sharpness 6", "-sharpness 6" in w.cmd_edit.text())
+check("WebP advanced 携带 sharpness",
+      w._collect_advanced("lossy").get("sharpness") == 6)
+w.target_size_radio.setChecked(True)
+w.target_size_spin.setValue(128)
+_pump()
+check("WebP 目标文件大小模式：隐藏质量条、显示输入框且无拖拽滑块",
+      w.quality_label.isHidden() and w.quality_slider.isHidden()
+      and w.quality_spin.isHidden()
+      and not w.target_size_label.isHidden() and not w.target_size_spin.isHidden())
+check("WebP 目标文件大小 128KB -> 预览 -size 131072 且 advanced 携带",
+      "-size 131072" in w.cmd_edit.text()
+      and w._collect_advanced("target_size").get("target_size_kb") == 128)
+w.lossy_radio.setChecked(True)
+_pump()
 
 # ---------------------------------------------------------------------------
 # 2) JPG：仅无损模式不可用，速度控件置灰，新增 JPEGLI 高级参数
@@ -331,7 +336,7 @@ _v.setValue(1)
 _c, _v, _ = w._adv_widgets["xyb"]
 _c.setChecked(True)
 
-# WebP 有损：速度 5 + preset/target_size_kb/sharpness
+# WebP 有损：速度 5 + preset/目标文件大小/sharpness
 w.format_combo.setCurrentText("WebP (*.webp)")
 _pump()
 if w._current_encode_mode() != "lossy":
@@ -341,9 +346,7 @@ w.effort_combo.setCurrentText("5")
 _c, _v, _ = w._adv_widgets["preset"]
 _c.setChecked(True)
 _v.setCurrentIndex(_v.findData("photo"))
-_c, _v, _ = w._adv_widgets["target_size_kb"]
-_c.setChecked(True)
-_v.setValue(256)
+w.target_size_spin.setValue(256)
 _c, _v, _ = w._adv_widgets["sharpness"]
 _c.setChecked(True)
 _v.setValue(4)
@@ -385,8 +388,7 @@ check("持久化：WebP 有损 -m 恢复为 5",
 check("持久化：WebP 高级参数值恢复",
       w2._adv_widgets["preset"][0].isChecked()
       and w2._adv_widgets["preset"][1].currentData() == "photo"
-      and w2._adv_widgets["target_size_kb"][0].isChecked()
-      and w2._adv_widgets["target_size_kb"][1].value() == 256
+      and w2.target_size_spin.value() == 256
       and w2._adv_widgets["sharpness"][0].isChecked()
       and w2._adv_widgets["sharpness"][1].value() == 4)
 w2.lossless_radio.setChecked(True)
@@ -583,6 +585,58 @@ check("pipeline → PNG 保存收到 compress_level/optimize",
                      and params.get("optimize") is True
                      for fmt, params in _saved),
       repr(_saved))
+
+# ---------------------------------------------------------------------------
+# 10) 条件显隐：AVIF 位深位置、JPG 无损重编码仅 JXL 可见、
+#     不支持压缩级别的格式隐藏、WebP 目标文件大小模式持久化恢复
+# ---------------------------------------------------------------------------
+wv = fresh_window()
+_avif_gb = wv.avif_depth_combo.parentWidget()
+while _avif_gb is not None and not isinstance(_avif_gb, QGroupBox):
+    _avif_gb = _avif_gb.parentWidget()
+check("AVIF 位深位于「AVIF 编码」分组框内",
+      _avif_gb is not None and _avif_gb.title() == "AVIF 编码")
+
+_vis = {}
+for _n in ("JPEG XL (*.jxl)", "PNG (*.png)", "JPEG (*.jpg)",
+           "WebP (*.webp)", "AVIF (*.avif)", "BMP (*.bmp)"):
+    wv.format_combo.setCurrentText(_n)
+    _pump()
+    _vis[_n] = (wv.lossless_jpeg_radio.isHidden(),
+                wv.effort_combo.isHidden(),
+                wv.target_size_radio.isHidden())
+check("JPG 无损重编码仅 JXL 输出显示",
+      not _vis["JPEG XL (*.jxl)"][0]
+      and all(_vis[n][0] for n in _vis if n != "JPEG XL (*.jxl)"))
+check("不支持压缩级别的 JPG/BMP 隐藏压缩级别控件",
+      _vis["JPEG (*.jpg)"][1] and _vis["BMP (*.bmp)"][1]
+      and all(not _vis[n][1] for n in _vis
+              if n not in ("JPEG (*.jpg)", "BMP (*.bmp)")))
+check("目标文件大小单选仅 WebP 显示",
+      not _vis["WebP (*.webp)"][2]
+      and all(_vis[n][2] for n in _vis if n != "WebP (*.webp)"))
+
+wv.format_combo.setCurrentText("WebP (*.webp)")
+_pump()
+wv.target_size_radio.setChecked(True)
+wv.target_size_spin.setValue(333)
+_pump()
+wv._save_jxl_output()
+wv2 = fresh_window()
+check("WebP 目标文件大小模式与数值持久化恢复",
+      wv2.format_combo.currentText() == "WebP (*.webp)"
+      and wv2._current_encode_mode() == "target_size"
+      and wv2.target_size_spin.value() == 333
+      and wv2.quality_slider.isHidden()
+      and not wv2.target_size_spin.isHidden()
+      and "-size 340992" in wv2.cmd_edit.text())
+
+wv2.input_files = [src_png]
+wv2._on_convert()
+_chk = getattr(wv2, "_convert_worker", None)
+check("WebP 目标文件大小模式转换不误判为 lossless_jpeg 且携带 target_size_kb",
+      _chk is not None and not _chk.lossless_jpeg
+      and _chk._target_opts().get("advanced", {}).get("target_size_kb") == 333)
 
 print("\nTOTAL %d, FAIL %d" % (total, len(failures)))
 sys.exit(1 if failures else 0)

@@ -66,7 +66,7 @@ w = fresh_window()
 check("discard_if_larger_check 存在", hasattr(w, "discard_if_larger_check"))
 check("默认未勾选", not w.discard_if_larger_check.isChecked())
 check("文案含「丢弃输出」", "丢弃输出" in w.discard_if_larger_check.text())
-check("文案含「保留原文件」", "保留原文件" in w.discard_if_larger_check.text())
+check("文案已去掉括号说明「保留原文件」", "保留原文件" not in w.discard_if_larger_check.text())
 
 # 2) 持久化往返
 w1 = fresh_window()
