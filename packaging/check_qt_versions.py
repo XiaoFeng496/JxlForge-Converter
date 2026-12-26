@@ -25,6 +25,13 @@ EXIT_MIXED = 1
 # MSVC 运行库（14.x）等第三方 DLL 版本天然不同，混进来会误报。
 _QT_NAME_PREFIXES = ("qt", "shiboken", "pyside")
 
+# PySide6 6.12 起元包自动带入 pyside6-pdf / pyside6-webengine（6.12.1.140），
+# 这些附加模块的 Qt6Pdf* / Qt6WebEngine* / qpdf / qwebengineview 等 DLL 的 PE
+# 文件版本被编成 6.140.0（把包版本第四段 140 写进 minor），并非真混装；且它们
+# 与窗口/按钮/样式插件绘制无关（v0.3.0 事故的根因是 plugins/styles 下的
+# qmodernwindowsstyle.dll 与核心库版本不一致）。故不纳入核心 Qt 版本比对。
+_OPTIONAL_QT_KEYWORDS = ("pdf", "webengine")
+
 
 class _VS_FIXEDFILEINFO(ctypes.Structure):
     _fields_ = [
@@ -97,9 +104,12 @@ def is_qt_family(rel):
     name = os.path.basename(rel).lower()
     if not name.endswith((".dll", ".pyd")):
         return False
+    low = rel.replace("\\", "/").lower()
+    if any(k in low for k in _OPTIONAL_QT_KEYWORDS):
+        return False
     if name.startswith(_QT_NAME_PREFIXES) or name.endswith(".pyd"):
         return True
-    return "plugins" in rel.replace("\\", "/").lower()
+    return "plugins" in low
 
 
 def scan_qt_versions(root):
@@ -141,10 +151,11 @@ def check_dir(root, label, out=print):
         files = found[v]
         out("         %-10s %d 个文件，例如：%s" % (
             v, len(files), ", ".join(files[:3])))
-    out("       修法：整套强制重装，让四个包版本完全一致，然后重新打包：")
-    out("         python -m pip install --force-reinstall --no-cache-dir ^")
-    out("             PySide6==6.11.3 PySide6-Essentials==6.11.3 ^")
-    out("             PySide6-Addons==6.11.3 shiboken6==6.11.3")
+    out("       修法：用 uv 整套强制重装，让四个包版本完全一致，然后重新打包：")
+    out("         uv pip install --python E:/Python/Python312/python.exe ^")
+    out("             --force-reinstall --no-cache-dir ^")
+    out("             PySide6==6.12.1 PySide6-Essentials==6.12.1 ^")
+    out("             PySide6-Addons==6.12.1 shiboken6==6.12.1")
     return False
 
 

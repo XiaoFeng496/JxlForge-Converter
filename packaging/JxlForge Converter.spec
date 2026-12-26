@@ -46,17 +46,16 @@ _DROP_BIN = {
 
 # 不 import 的 PySide6 子模块（纯 Widgets 程序无需 QML/网络/PDF/虚拟键盘）。
 # 仅删 .pyd，底层 Qt6*.dll 已在上面 _DROP_BIN 按 basename 一并过滤。
-# numpy：项目零依赖（代码与 Pillow 均不 import numpy；高位深处理走 Pillow C 快路径）。
-#   但若打包机装了 numpy，PyInstaller 自带的 hook-numpy 会把它整包（含 ~21MB 的
-#   numpy.libs OpenBLAS + 6MB 的 .pyd）收进包，导致 0.1.0→0.2.0 体积暴涨约 27MB。
-#   显式排除后回到纯运行期依赖。
+# numpy：源码运行时为「可选依赖」（未装时走 Option A 提示降位，不影响 8bit 功能）；
+#   但**发布打包版必须带入**（启用 16bit 保位深动作链 imagedoc.py），由下方
+#   hiddenimports 显式声明，PyInstaller 自带 hook-numpy 会把 numpy.libs 一并收进包。
+#   体积增量（OpenBLAS 等约 20~30MB）属于预期代价，不再排除。
 _EXCLUDE_MODULES = [
     'PySide6.QtQml',
     'PySide6.QtQuick',
     'PySide6.QtNetwork',
     'PySide6.QtPdf',
     'PySide6.QtVirtualKeyboard',
-    'numpy',
 ]
 
 a = Analysis(
@@ -79,7 +78,7 @@ a = Analysis(
     ],
     # win32timezone：pywintypes 运行时动态 import（时区转换），静态分析抓不到，
     # 缺了会让「保持原创建时间」在打包版失效（报 No module named 'win32timezone'）。
-    hiddenimports=['pi_heif', 'win32timezone'],
+    hiddenimports=['pi_heif', 'win32timezone', 'numpy'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -115,6 +114,7 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=True,
-    upx_exclude=[],
+    # numpy 的 OpenBLAS 动态库不做 UPX（压缩后易触发 AVX 内核异常且几乎压不动）
+    upx_exclude=['*openblas*'],
     name='JxlForge Converter',
 )

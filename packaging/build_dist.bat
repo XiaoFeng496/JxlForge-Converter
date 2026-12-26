@@ -140,7 +140,7 @@ echo.
 echo [FAIL] Mixed Qt versions detected -- refusing to ship this build.
 echo        Two or more Qt versions in one package means a dirty install:
 echo        a stale style plugin makes every button render differently.
-echo        Fix: python -m pip install --force-reinstall --no-cache-dir PySide6==6.11.3 PySide6-Essentials==6.11.3 PySide6-Addons==6.11.3 shiboken6==6.11.3
+echo        Fix: uv pip install --python E:/Python/Python312/python.exe --force-reinstall --no-cache-dir PySide6==6.12.1 PySide6-Essentials==6.12.1 PySide6-Addons==6.12.1 shiboken6==6.12.1
 echo        Details above. Step log: %LOG%
 set "RC=1"
 goto :halt

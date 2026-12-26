@@ -142,7 +142,7 @@ check("project url shown host only",
 # 文件名，处理真实 JXL 时的输出首行同样不带 banner），界面上的版本号只能从
 # version.h / cjxl banner 借来；且未安装时也会显示版本号，属误导。
 check("no jxlinfo row on about tab", "jxlinfo" not in texts)
-# 同理，值列不许再出现「借来的」libjxl 版本号（形如 v0.12.0）——cjxl / djxl
+# 同理，值列不许再出现「借来的」libjxl 版本号（形如 v0.13.0）——cjxl / djxl
 # 两行显示的是本体自报的构建指纹，本页其它行不应混进这类推测值。
 import re as _re  # noqa: E402
 

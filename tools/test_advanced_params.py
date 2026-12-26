@@ -364,7 +364,7 @@ check("端到端：distance 后仍保留 effort", kw4.get("effort") == 7)
 
 # ---------------------------------------------------------------------------
 # 9. faster_decoding 多档位校验（2026-08-14 纠正：原误作 bool_value 开关，
-# 仅暴露 =1 一档；实测 cjxl v0.12.0 为 --faster_decoding=0..4 整数档位）。
+# 仅暴露 =1 一档；实测 cjxl v0.13.0 为 --faster_decoding=0..4 整数档位）。
 # ---------------------------------------------------------------------------
 from PySide6.QtWidgets import QSpinBox
 _fd_schema = next(s for s in _ADVANCED_SCHEMA if s["key"] == "faster_decoding")

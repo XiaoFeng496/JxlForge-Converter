@@ -124,6 +124,13 @@ def _selftest(deep=False):
     add("libjxl engines discoverable (engine not bundled by default)", True,
         "cjxl=%s djxl=%s jxlinfo=%s" % (found["cjxl"], found["djxl"], found["jxlinfo"]))
 
+    # 3b) numpy（高位深动作链）：源码态可选；冻结打包版 spec 已声明必须带入，缺失视为打包缺陷。
+    from . import imagedoc as _im
+    _np_frozen = bool(getattr(sys, "frozen", False))
+    add("numpy available (16-bit action chain; required in frozen bundle)",
+        bool(_im.NUMPY_AVAILABLE) if _np_frozen else True,
+        "NUMPY_AVAILABLE=%s frozen=%s" % (bool(_im.NUMPY_AVAILABLE), _np_frozen))
+
     # 4) 端到端转换管线：cjxl 与 djxl 都在才跑；否则整体标记 SKIP。
     if found["cjxl"] and found["djxl"]:
         _run_e2e_checks(add)

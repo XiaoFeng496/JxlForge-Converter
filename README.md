@@ -52,7 +52,7 @@
 
 本程序**不自带 cjxl / djxl / jxlinfo 引擎**，由你自行选择 libjxl 版本：
 
-1. 从 [libjxl 官方发布页](https://github.com/libjxl/libjxl) 安装 libjxl（建议 **v0.12.0**，本版在此环境下测试通过）。
+1. 从 [libjxl 官方发布页](https://github.com/libjxl/libjxl) 安装 libjxl（建议 **v0.13.0**，本版在此环境下测试通过）。
 2. 把 `cjxl.exe` / `djxl.exe` / `jxlinfo.exe` 所在目录加入系统 **PATH**。
 3. 重启本程序。设置页会显示 cjxl/djxl「已找到」；缺失时转换前会弹窗提示、预览 JXL 时也会引导。
 

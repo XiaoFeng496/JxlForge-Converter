@@ -53,6 +53,8 @@ except ImportError:
 # calibrate 不回注 main_window（无循环依赖），仅导出常量与 run_calibration 等。
 from . import calibrate
 from . import power
+from . import imagedoc
+from . import pipeline
 from . import i18n
 from . import no_flicker_combo
 from . import combo_switch
@@ -166,33 +168,14 @@ _DECODE_TO_TEMP_EXTS = {".jxl", ".avif", ".pfm", ".pam", ".pgx", ".pbm", ".heic"
 # 「该走 Pillow」的意图显式化。注意：EXR 不能进此集合——它是 cjxl 原生支持、且
 # Pillow 读不了，必须留原生路径。HEIC/HEIF 额外需要 pi-heif，缺失时由
 # _encode_source / _decode_to_temp_file 给出精准提示（见 _HEIF_EXTS）。
-_PILLOW_TRANSIT_EXTS = {".bmp", ".tif", ".tiff", ".webp", ".avif", ".ico", ".heic", ".heif"}
-
-# HEIC/HEIF 需要 pi_heif 插件（底层 libheif 解码专用构建）才能被 Pillow 识别；它不属于默认
-# 依赖，缺失时给出精准提示而不是浪费一次失败尝试。注意：pi_heif 的 libheif 是*解码专用*
-# 构建、不链 libx265（实测导入表无 x265），故打包无需带 HEVC 编码器即可解码（见 spec）。
-_HEIF_EXTS = {".heic", ".heif"}
-_HEIF_OPENER_REGISTERED = False
-_HEIF_PROBE_DONE = False
+_PILLOW_TRANSIT_EXTS = set(pipeline.PILLOW_TRANSIT_EXTS)
+_HEIF_EXTS = set(pipeline.HEIF_EXTS)
 
 
 def _ensure_heif_opener():
-    """注册 pi_heif 的 HEIF/HEIC opener，使 Pillow 能 open(.heic/.heif)。
+    """注册 pi_heif opener（委托 pipeline.ensure_heif_opener，共享同一缓存）。"""
+    return pipeline.ensure_heif_opener()
 
-    返回 True 表示 HEIC/HEIF 解码可用；不可用时返回 False（pi_heif 未安装）。
-    探测结果缓存，重复调用零成本。
-    """
-    global _HEIF_OPENER_REGISTERED, _HEIF_PROBE_DONE
-    if _HEIF_PROBE_DONE:
-        return _HEIF_OPENER_REGISTERED
-    try:
-        import pi_heif
-        pi_heif.register_heif_opener()
-        _HEIF_OPENER_REGISTERED = True
-    except Exception:
-        _HEIF_OPENER_REGISTERED = False
-    _HEIF_PROBE_DONE = True
-    return _HEIF_OPENER_REGISTERED
 
 _DECODE_TEMP_CACHE = {}       # src_path -> 解码出的临时可显示文件（PNG/PPM）路径
 # 线程安全锁：异步预览（_PreviewLoader）与后续缩略图线程池都可能在子线程里
@@ -2957,7 +2940,7 @@ class FolderMenu(QMenu):
 #   default -> 值控件默认值（复选框一律默认不勾选，即不传该参数）
 #   group   -> 所属子组（质量精细 / 编码策略 / 保真合成 / 容器输出）
 #   modes   -> 该参数在哪些编码模式下可用（用于按模式置灰）
-# 仅收录此前对 cjxl v0.12.0 实跑验证「接受」的参数；orientation 等被拒参数不暴露。
+# 仅收录此前对 cjxl v0.13.0 实跑验证「接受」的参数；orientation 等被拒参数不暴露。
 # ---------------------------------------------------------------------------
 
 # 本机逻辑核心数（含超线程），用作 --num_threads 的上限。按机器读取而非写死，
@@ -2977,7 +2960,7 @@ _LOGICAL_CORES = os.cpu_count() or 1
 DEFAULT_FLAT_POOL_CAP = 4
 FLAT_POOL_CAP_CHOICES = (1, 2, 3, 4, 6, 8, 12, 16)
 
-# --num_threads 的三个特殊档位说明（cjxl v0.12 与 djxl 语义一致，见
+# --num_threads 的三个特殊档位说明（cjxl v0.13 与 djxl 语义一致，见
 # ``cjxl -v -v --help`` / ``djxl -v -v --help``）。
 _NUM_THREADS_TIP = (
     "每文件分配给 cjxl 的 worker 线程数。默认 -1，与 cjxl 不传该参数时的行为一致。\n"
@@ -3046,7 +3029,7 @@ def _adv_num_threads(adv_threads_enabled, advanced):
     """Resolve the user's explicit ``--num_threads`` value, or ``None``.
 
     返回 ``-1`` / ``0`` / ``N>=1``；未启用高级参数、未设定或值非法时返回
-    ``None``（调用方据此走自动调度）。语义与 libjxl 一致（cjxl v0.12 与 djxl
+    ``None``（调用方据此走自动调度）。语义与 libjxl 一致（cjxl v0.13 与 djxl
     的 ``-v -v --help`` 均确认）：
 
       * ``-1`` — 交给工具按机器自动决定（会吃满全部逻辑核心）
@@ -4566,7 +4549,7 @@ class MainWindow(QMainWindow):
         if lj:
             lj_flag = 1
         elif quality is not None and self.input_files:
-            if any(converter._is_jpeg(p) for p in self.input_files):
+            if any(converter.is_jpeg(p) for p in self.input_files):
                 lj_flag = 0
         lang = i18n.current_language()
         inp_tok = "<input>" if lang == "en_US" else "<输入>"
@@ -9027,6 +9010,32 @@ class MainWindow(QMainWindow):
             )
             return
 
+        # 策略 A：高位深图像挂动作但当前环境/格式无法保位深时，整批只弹一次确认框，
+        # 由用户决定是否降采样到 8-bit（不逐文件弹窗打断批次；确认后仍会逐文件记警告）。
+        if actions and not custom_cmd:
+            _unpreservable_hi = pipeline.unsaveable_high_depth_count(jobs)
+            if _unpreservable_hi:
+                box = QMessageBox(self)
+                box.setIcon(QMessageBox.Question)
+                box.setWindowTitle(i18n.t("高位深图像处理确认"))
+                box.setText(
+                    i18n.t("检测到 %d 张高位深图像，当前环境无法保持其高位深（可能未安装 numpy，"
+                           "或源格式不支持无损高位深读取）。\n\n"
+                           "继续转换将把这部分图像降采样到 8-bit 后再处理，高位深（HDR）数据不可逆丢失。\n\n"
+                           "是否继续？") % _unpreservable_hi
+                )
+                b_ok = box.addButton(i18n.t("继续（降采样至 8-bit）"), QMessageBox.AcceptRole)
+                b_cancel = box.addButton(i18n.t("取消"), QMessageBox.RejectRole)
+                box.setDefaultButton(b_cancel)
+                box.setStandardButtons(QMessageBox.NoButton)
+                box.exec()
+                if box.clickedButton() is not b_ok:
+                    self.statusBar().showMessage(i18n.t("已取消转换"))
+                    self.log_edit.appendPlainText(
+                        i18n.t("已取消转换（用户选择不将高位深图像降采样处理）。")
+                    )
+                    return
+
         # Disconnect any stale worker and prepare a fresh one.
         if self._convert_worker is not None:
             try:
@@ -9603,7 +9612,8 @@ class ConvertWorker(QThread):
                  decode_threads_enabled=False,
              out_fmt="jxl", discard_if_larger=False,
              delete_original=False,
-             preserve_ctime=False, preserve_mtime=False):
+             preserve_ctime=False, preserve_mtime=False,
+             high_depth_policy=pipeline.DEFAULT_HIGH_DEPTH_POLICY):
         super().__init__()
         self.jobs = jobs
         self.actions = actions  # possibly empty list
@@ -9639,6 +9649,8 @@ class ConvertWorker(QThread):
         # 保持时间戳：成功转换后是否把输出文件的时间属性还原为与原文件一致。
         self.preserve_ctime = preserve_ctime
         self.preserve_mtime = preserve_mtime
+        # 高位深策略：preserve=优先走 16bit 保位深链（不可保深时按策略 A 降位并警告）
+        self.high_depth_policy = high_depth_policy
         # 收集「成功转换」的源文件路径，供主线程在转换结束后移入回收站。
         # 仅当 delete_original 为真且该文件成功（ok）才入列；失败的不入列。
         self._ok_sources = []
@@ -9783,179 +9795,35 @@ class ConvertWorker(QThread):
         return path
 
     def _process_with_actions(self, src, out_path, out_is_jxl, actions, tmp_files, warnings=None):
-        """Open ``src`` (decoding .jxl via djxl first), run the Pillow actions,
-        then write ``out_path`` as JXL (cjxl) or PNG. Returns ``(success, message)``.
-
-        ``warnings`` 为可选 list，命中高位深降采样时追加一条状态页提醒文案。
-        """
-        from PIL import Image  # local import; guarded by processor.AVAILABLE
-
-        if src.lower().endswith(".exr"):
-            # EXR 是浮点 HDR，Pillow 无法解码像素（仅 libjxl 能读）。挂动作意味着
-            # 必须进 Pillow 像素管线，故在 Image.open 之前精准拦截，避免泄漏
-            # "cannot identify image file" 这类不指向根因的异常。
-            if not converter.cjxl_supports_exr():
-                return False, i18n.t(
-                    "当前 libjxl 构建不支持 EXR（OpenEXR）输入，无法转换为 JXL。"
-                    "请改用支持 EXR 的 libjxl 版本，或将 EXR 先转为 PNG/TIFF。"
-                ), ""
-            return False, i18n.t(
-                "已为 EXR 启用编辑动作，但 Pillow 无法解码 EXR 像素（仅 libjxl 能读取）。"
-                "请取消动作直接转换为 JXL，或先将 EXR 转为 PNG/TIFF 后再处理。"
-            ), ""
-
-        if src.lower().endswith(".jxl"):
-            tmp_src = self._make_temp(".png")
-            tmp_files.append(tmp_src)
-            ok, msg = converter.decode(src, tmp_src, **self._decode_kwargs())
-            if not ok:
-                return False, i18n.t("djxl 解码失败：%s") % msg, ""
-            img = Image.open(tmp_src)
-        else:
-            img = Image.open(src)
-        # 高位深输入（I;16 / I / F）经 apply_actions 会被不可逆降采样到 8-bit。
-        _depth = processor.is_high_bit_depth(img)
-        if _depth and warnings is not None:
-            warnings.append(
-                i18n.t("输入为 %s 高位深图像，已降采样至 8-bit，高位深（HDR）数据不可逆丢失。")
-                % _depth
-            )
-
-        img = processor.apply_actions(img, actions)
-
-        if out_is_jxl:
-            tmp_png = self._make_temp(".png")
-            tmp_files.append(tmp_png)
-            img.save(tmp_png, "PNG")
-            return converter.encode(tmp_png, out_path, **self._encode_kwargs())
-        img.save(out_path)
-        return True, i18n.t("已保存为 PNG。"), ""
+        """薄包装：动作链路由统一在 pipeline.process_with_actions（返回 legacy 3 元组）。"""
+        res = pipeline.process_with_actions(
+            src, out_path, out_is_jxl, actions, tmp_files,
+            decode_kwargs=self._decode_kwargs(), encode_kwargs=self._encode_kwargs(),
+            warnings=warnings, high_depth_policy=self.high_depth_policy,
+        )
+        return res[0], res[1], res.tag
 
     def _run_custom_command(self, src, out_path):
-        """执行用户自定义命令（<输入>/<输出> 占位符替换为真实路径后）。
-
-        返回 (ok, message)，与 converter.encode 的契约一致，便于 run() 复用
-        同一套状态统计逻辑。
-        """
-        cmd = (self.custom_cmd or "").replace("<输入>", src).replace(
-            "<输出>", out_path
-        ).replace("<input>", src).replace("<output>", out_path)
-        try:
-            tokens = shlex.split(cmd, posix=False)
-        except ValueError as exc:
-            return False, i18n.t("自定义命令解析失败：%s") % exc, ""
-        if not tokens:
-            return False, i18n.t("自定义命令为空。"), ""
-        ok, msg, err = converter._run(tokens, priority=self.priority)
-        return ok, msg, converter.parse_encoding_tag(err)
+        """薄包装：自定义命令经公共 converter.run_command（支持强制停止杀掉）。"""
+        return pipeline.run_custom_command(self.custom_cmd, src, out_path, priority=self.priority)
 
     def _encode_source(self, src, out_path, tmp_files, warnings=None):
-        """Encode a non-.jxl source into ``out_path`` via cjxl.
-
-        cjxl's built-in reader accepts PNG/APNG/GIF/JPEG/PPM/PFM/PAM/PGX (and
-        JXL) on this build; EXR is gated behind cjxl_supports_exr() because many
-        builds ship cjxl without an EXR decoder. Formats like WebP/BMP/TIFF are
-        NOT readable by cjxl, which
-        then fails with "Getting pixel data failed". As a fallback we decode
-        such a source with Pillow into a temporary PNG — preserving the embedded
-        ICC profile so colors stay accurate — and re-encode that.
-
-        When the output is a PNG, cjxl cannot help (it only ever produces JXL),
-        so we decode with Pillow and save the raster directly. This is the
-        "any image -> PNG" path and avoids a ".png" file that is actually JXL
-        data (a fake PNG).
-        """
-        if out_path.lower().endswith(".png"):
-            # 输出 PNG：cjxl 只能产出 jxl，无法真正输出 png。非 jxl 输入直接由
-            # Pillow 解码并保存为 png（保留 ICC 配置），避免“名不副实的假 png”。
-            if not processor.AVAILABLE:
-                return False, i18n.t("输出 PNG 需要 Pillow 支持（请先安装 Pillow）"), ""
-            try:
-                from PIL import Image
-                img = Image.open(src)
-                # 高位深输入经 Pillow 保存 PNG 会不可逆降采样到 8-bit。
-                _depth = processor.is_high_bit_depth(img)
-                if _depth and warnings is not None:
-                    warnings.append(
-                        i18n.t("输入为 %s 高位深图像，已降采样至 8-bit，高位深（HDR）数据不可逆丢失。")
-                        % _depth
-                    )
-                icc = img.info.get("icc_profile")
-                if icc:
-                    img.save(out_path, "PNG", icc_profile=icc)
-                else:
-                    img.save(out_path, "PNG")
-                return True, i18n.t("已保存为 PNG（Pillow 解码）。"), ""
-            except Exception as exc:
-                detail = str(exc).replace(chr(92) + chr(92), chr(92))
-                return False, i18n.t("Pillow 解码失败：%s") % detail, ""
-        # cjxl 原生读不了的格式（BMP/TIFF/WebP/AVIF/ICO，HEIC/HEIF 需 pi-heif）：
-        # 直接走 Pillow 中转，跳过注定失败的 cjxl 原生尝试（集合见 _PILLOW_TRANSIT_EXTS）。
-        ext = os.path.splitext(src)[1].lower()
-        if ext == ".exr":
-            # EXR 是浮点 HDR 格式。本机常见 libjxl 构建并未编译 OpenEXR 解码器：
-            # cjxl 读 EXR 会报 "Getting pixel data failed."，Pillow 也打不开。先探测，
-            # 不支持时立即给精准提示，避免一次注定失败的 cjxl 调用。
-            if not converter.cjxl_supports_exr():
-                return False, i18n.t("当前 libjxl 构建不支持 EXR（OpenEXR）输入，无法转换为 JXL。请改用支持 EXR 的 libjxl 版本，或将 EXR 先转为 PNG/TIFF。"), ""
-            return converter.encode(src, out_path, **self._encode_kwargs())
-        if ext in _PILLOW_TRANSIT_EXTS:
-            # HEIC/HEIF 需要 pi-heif；缺失时直接给精准提示，不浪费失败尝试。
-            if ext in _HEIF_EXTS and not _ensure_heif_opener():
-                return False, i18n.t("HEIC/HEIF 需要安装 pi-heif 才能转换：pip install pi-heif"), ""
-            return self._encode_via_pillow(src, out_path, tmp_files, warnings=warnings)
-        ok, message, tag = converter.encode(src, out_path, **self._encode_kwargs())
-        if ok:
-            return True, message, tag
-        # 用户已停止：原生编码因被强杀而失败，此时不要再回退到 Pillow 中转重试——
-        # 否则会再 spawn 一个 cjxl 并跑到自然结束，使「停止」形同虚设。直接返回失败，
-        # 由调用方按 stopped 处理（不计入错误统计、清理半成品输出）。
-        if self._stopped:
-            return False, message, tag
-        # 原生编码失败（文件损坏 / cjxl 报错等）：对未列入上述集合的罕见格式兜底
-        # 走 Pillow 中转——这就是“通用兜底”，未来 cjxl 支持新格式也不会退化。
-        return self._encode_via_pillow(src, out_path, tmp_files, native_error=message)
+        """薄包装：无动作非 JXL 路由统一在 pipeline.encode_source（返回 legacy 3 元组）。"""
+        res = pipeline.encode_source(
+            src, out_path, tmp_files, encode_kwargs=self._encode_kwargs(),
+            warnings=warnings, stopped_fn=lambda: self._stopped,
+            high_depth_policy=self.high_depth_policy,
+        )
+        return res[0], res[1], res.tag
 
     def _encode_via_pillow(self, src, out_path, tmp_files, native_error="", warnings=None):
-        """用 Pillow 解码 ``src`` 为临时 PNG（保留 ICC），再交给 cjxl 编码。
-
-        用于 cjxl 原生读不了的输入（BMP/TIFF/WebP/AVIF，见 _PILLOW_TRANSIT_EXTS）
-        或原生编码失败后的兜底。Pillow 解码失败时返回既有提示（cjxl 同样读不了
-        这些格式，故无需再试 cjxl）。
-
-        ``warnings`` 为可选 list，命中高位深降采样时追加一条状态页提醒文案。
-        """
-        if not processor.AVAILABLE:
-            base = (native_error + "\n    ") if native_error else ""
-            return False, base + "（提示：安装 Pillow 后可兼容 WebP 等更多输入格式）", ""
-        try:
-            from PIL import Image
-            _ensure_heif_opener()  # 让 Pillow 能识别 HEIC/HEIF（若已装 pi-heif）
-            img = Image.open(src)
-            # 高位深输入（如 16-bit TIFF）经 Pillow 中转会不可逆降采样到 8-bit。
-            _depth = processor.is_high_bit_depth(img)
-            if _depth and warnings is not None:
-                warnings.append(
-                    i18n.t("输入为 %s 高位深图像，已降采样至 8-bit，高位深（HDR）数据不可逆丢失。")
-                    % _depth
-                )
-            tmp_png = self._make_temp(".png")
-            tmp_files.append(tmp_png)
-            icc = img.info.get("icc_profile")
-            if icc:
-                img.save(tmp_png, "PNG", icc_profile=icc)
-            else:
-                img.save(tmp_png, "PNG")
-        except Exception as exc:
-            # Pillow's UnidentifiedImageError embeds repr(path), which shows
-            # the backslashes doubled ("F:\\..."). Normalize to a single
-            # backslash so the path reads naturally in the status log.
-            detail = str(exc).replace("\\\\", "\\")
-            return False, i18n.t("cjxl 无法读取该输入格式，且 Pillow 解码失败：%s") % detail, ""
-        ok2, msg2, tag2 = converter.encode(tmp_png, out_path, **self._encode_kwargs())
-        if ok2:
-            return True, i18n.t("通过 Pillow 兼容解码（输入格式 cjxl 不支持）后编码完成。"), tag2
-        return False, msg2, tag2
+        """薄包装：Pillow 中转逻辑统一在 pipeline.encode_via_pillow。"""
+        res = pipeline.encode_via_pillow(
+            src, out_path, tmp_files, native_error=native_error,
+            encode_kwargs=self._encode_kwargs(), warnings=warnings,
+            high_depth_policy=self.high_depth_policy,
+        )
+        return res[0], res[1], res.tag
 
     def run(self):
         """Run the conversion as a dual-queue scheduler.
@@ -10215,18 +10083,11 @@ class ConvertWorker(QThread):
                         src, out_path, out_is_jxl, self.actions, tmp_files, warnings
                     )
                 elif src.lower().endswith(".jxl"):
-                    if out_is_jxl:
-                        # cjxl natively transcodes a JXL input into a JXL
-                        # output — drop --lossless_jpeg (JPEG-only flag).
-                        kw = self._encode_kwargs()
-                        kw.pop("lossless_jpeg", None)
-                        ok, message, tag = converter.encode(src, out_path, **kw)
-                    else:
-                        # Decoding a JXL into a raster (PNG) needs djxl.
-                        ok, message = converter.decode(
-                            src, out_path, **self._decode_kwargs()
-                        )
-                        tag = ""
+                    ok, message, tag = pipeline.convert_jxl_direct(
+                        src, out_path, out_is_jxl,
+                        encode_kwargs=self._encode_kwargs(),
+                        decode_kwargs=self._decode_kwargs(),
+                    )
                 else:
                     ok, message, tag = self._encode_source(
                         src, out_path, tmp_files, warnings

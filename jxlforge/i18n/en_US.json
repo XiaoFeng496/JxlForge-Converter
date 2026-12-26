@@ -53,6 +53,7 @@
   "CPU 核心使用数": "CPU cores to use",
   "EXR 头部缺少有效的 dataWindow": "EXR header missing a valid dataWindow",
   "HAMMING (缩小)": "HAMMING (downscaling)",
+  "HEIC/HEIF 需要安装 pi-heif 才能转换：pip install pi-heif": "HEIC/HEIF requires pi-heif to convert: pip install pi-heif",
   "JPEG 输出质量提示": "JPEG output quality notice",
   "JPEG 输出：不可无损重建的 JXL 直接跳过（否则弹确认）": "JPEG output: JXL that cannot be losslessly rebuilt is skipped directly (otherwise a confirmation pops up)",
   "JPG 无损重编码": "JPG lossless re-encode",
@@ -227,6 +228,7 @@
   "已取消转换": "Conversion cancelled",
   "已取消转换（用户在「文件已存在」冲突询问中选择了取消）。": "Conversion cancelled (user chose Cancel in the file-exists conflict dialog).",
   "已取消转换（用户拒绝将不可重建 JXL 以重编码方式输出为 JPG）。": "Conversion cancelled (user refused to output unrebuildable JXL as JPG via re-encoding).",
+  "已取消转换（用户选择不将高位深图像降采样处理）。": "Conversion cancelled (user chose not to downsample high-bit-depth images).",
   "已启用：下方「手动设置每文件线程数」「解锁 effort 第 10 档」已解锁，可逐项单独开启；关闭则全部恢复默认行为。": "Enabled: the items below—\"Manually set per-file thread count\" and \"Unlock effort tier 10\"—are unlocked and can be enabled separately; turning off restores all default behavior.",
   "已启用：下方各高级子项已解锁，可逐项单独开启；关闭则全部恢复默认行为。": "Enabled: every advanced sub-item below is unlocked and can be enabled individually; turning this off restores all default behavior.",
   "已复制到剪贴板": "Copied to clipboard",
@@ -353,6 +355,7 @@
   "格式": "Format",
   "格式：OpenEXR（浮点 HDR）": "Format: OpenEXR (floating-point HDR)",
   "检测到 %d 个 JXL 无法通过 djxl 比特级还原为原始 JPG（如非 JPEG 源编码、或重建数据已剥离）。\n\n若继续，这些文件将以「解码为像素再重新编码为 JPG」的方式输出，属于有损的二次压缩，画质会进一步下降。\n\n是否继续？": "Detected %d JXL that cannot be bit-exactly rebuilt into the original JPG via djxl (e.g. non-JPEG source encoding, or rebuild data stripped).\n\nIf you continue, these files will be output by \"decoding to pixels then re-encoding to JPG\", which is lossy second-pass compression and further reduces quality.\n\nContinue?",
+  "检测到 %d 张高位深图像，当前环境无法保持其高位深（可能未安装 numpy，或源格式不支持无损高位深读取）。\n\n继续转换将把这部分图像降采样到 8-bit 后再处理，高位深（HDR）数据不可逆丢失。\n\n是否继续？": "Detected %d high-bit-depth image(s) that cannot be processed at full bit depth in this environment (numpy may not be installed, or the source format does not support lossless high-bit-depth decoding).\n\nContinuing will downsample these images to 8-bit before applying actions; high-bit-depth (HDR) data will be irreversibly lost.\n\nContinue?",
   "检测到 CPU 型号变化，已清除旧校准数据，将按新硬件重新校准。": "Detected CPU model change; old calibration data cleared and will be recalibrated for the new hardware.",
   "检测到当前系统未安装 jxlinfo（libjxl 工具集的一部分）。\n\n在「JPEG 输出」模式下，本程序需要逐个判断 JXL 是否可比特级重建为原 JPG。有 jxlinfo 时仅解析文件头（毫秒级）；未安装则回退到 djxl 全量解码校验，大批量转换时会明显变慢。\n\n建议前往 libjxl 发布页安装 jxlinfo 并加入 PATH，可显著提升校验性能。（不影响功能，仅影响速度。）": "Detected that jxlinfo (part of the libjxl toolset) is not installed on this system.\n\nIn \"JPEG output\" mode, the program must check each JXL individually to see if it can be bit-rebuilt into the original JPG. With jxlinfo it only parses the file header (milliseconds); without it, it falls back to full djxl decode verification, which is noticeably slower for bulk conversions.\n\nIt is recommended to install jxlinfo from the libjxl release page and add it to PATH; this significantly improves verification performance. (Does not affect functionality, only speed.)",
   "检测到操作系统：%s | cjxl：%s | djxl：%s": "Detected OS: %s | cjxl: %s | djxl: %s",
@@ -409,6 +412,7 @@
   "繁體中文": "Traditional Chinese",
   "线程数 (--num_threads)": "Threads",
   "继续": "Continue",
+  "继续（降采样至 8-bit）": "Continue (downsample to 8-bit)",
   "编码模式：": "Encoding mode:",
   "编码策略": "Encoding strategy",
   "编码结果更大时丢弃输出（保留原文件）": "Discard output when larger than the source (keep original)",
@@ -534,6 +538,7 @@
   "高": "Height",
   "高%d": "H%d",
   "高于正常": "Above normal",
+  "高位深图像处理确认": "High-Bit-Depth Image Confirmation",
   "高光": "Highlight",
   "高度 (像素, 0=到边界):": "Height (px, 0 = to edge):",
   "高斯": "Gaussian",
@@ -542,5 +547,6 @@
   "黑色": "Black",
   "默认关闭：djxl 解码时不传 --num_threads，由它自己按机器决定（吃满核心，最快）。\n开启后：每个 djxl 进程按当前每文件线程预算限制线程数，使「CPU 核心使用数」在解码路径同样生效，可精确控制 CPU 负载。\n⚠️ 注意：启用后解码速度可能略有下降。20 核机实测多文件批量解码约慢 7%~13%——解码的线程收益本就远小于编码（满核 vs 单线程约 1.2x，编码是 2.3x），限制线程换不回等价的进程级并行。\n仅建议在需要精确控制 CPU 负载时开启（如转换时需同时跑其他重负载任务）。": "Off by default: djxl decode does not pass --num_threads and decides on its own (uses all cores, fastest).\nWhen on: each djxl process limits its threads to the current per-file thread budget, so \"CPU cores to use\" also applies on the decode path, giving precise CPU load control.\n⚠️ Note: enabling it may slightly slow decoding. On a 20-core machine, bulk multi-file decoding was measured about 7%–13% lower than multithreaded (decode's thread benefit is far smaller than encode's (full vs single thread ~1.2x for decode, 2.3x for encode), so limiting threads does not pay back equivalent process-level parallelism.\nOnly enable when you need precise CPU load control (e.g. running other heavy tasks during conversion).",
   "（已套用当前电源状态记录的阈值）": "(threshold recorded for the current power state has been applied)",
-  "（当前电源状态无记录，建议重新校准；或会自动套用同计划记录值）": "(no record for the current power state; recalibration is recommended, or the same-plan recorded value will be applied automatically)"
+  "（当前电源状态无记录，建议重新校准；或会自动套用同计划记录值）": "(no record for the current power state; recalibration is recommended, or the same-plan recorded value will be applied automatically)",
+  "（提示：安装 Pillow 后可兼容 WebP 等更多输入格式）": "(Hint: installing Pillow enables compatibility with more input formats such as WebP)"
 }

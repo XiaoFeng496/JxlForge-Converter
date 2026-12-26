@@ -1,66 +1,41 @@
 # -*- coding: utf-8 -*-
-from . import i18n
+"""libjxl 命令行的对外门面（兼容旧调用与测试桩点）。
 
-"""Wrapper around the libjxl command-line tools cjxl and djxl.
+实现已拆到 :mod:`jxlforge.backends.jxl_cli`（参数拼装、工具/版本/EXR 探测、
+JXL 元数据判定）与 :class:`jxlforge.backends.jxl_cli.JxlCliBackend`（后端接口）。
+本模块保留：
 
-All code identifiers (variables, functions, classes) and subprocess command
-parameters are in English. User-facing messages are in Chinese.
+* 所有历史公开函数与同名签名（内部委托给 ``backends.jxl_cli``）；
+* 子进程登记与终止（``_run`` / ``run_command`` / ``terminate_current`` 以及
+  ``_current_process`` / ``_active_processes``）——进程管理本身与图片格式无关，
+  自定义命令也复用同一套 ``_run``，因此「强制停止」对所有子进程一视同仁。
+
+测试若替换 ``converter._run`` / ``converter.encode`` / ``converter.decode``，
+本门面与上层路由都会动态取模块属性，替换照常生效。
 """
+from __future__ import annotations
 
 import os
-import platform
-import shutil
 import subprocess
-import re
-import sys
 import tempfile
 
-# cjxl 编码时向 stderr 打印 "Encoding [<codec>, <mode>, effort: N]"，
-# 抓取方括号内的完整原文作为状态页每文件的编码模式标签。
-_ENCODING_TAG_RE = re.compile(r"Encoding\s*\[([^\]]+)\]")
+from . import i18n
+from .backends import base as _backend_base
+from .backends import jxl_cli as _jxl_cli
 
+# 常量与查找工具直接再导出（引用同一 dict / 同一实现）。
+_PRIORITY_FLAGS = _jxl_cli._PRIORITY_FLAGS
+DEFAULT_PRIORITY = _jxl_cli.DEFAULT_PRIORITY
+_CREATE_NO_WINDOW = _jxl_cli._CREATE_NO_WINDOW
 
-# Module-level handle to the process currently spawned by _run(). Lets a
-# Handle(s) to the child process started by the most recent _run() call, so the
-# conversion worker can terminate an in-flight cjxl/djxl run when the user
-# presses 停止. The parallel pool can run several conversions at once, so every
-# live process is tracked in _active_processes and terminate_current() kills all
-# of them; _current_process keeps pointing at the most-recently started one.
+# Module-level handles to spawned processes, kept in this module so external
+# code / tests inspecting ``converter._current_process`` see live values.
 _current_process = None
 _active_processes = set()
 
-# On Windows, console subprocesses (cjxl/djxl) open a visible black console
-# window by default. CREATE_NO_WINDOW spawns them without one. The constant is
-# only defined on Windows; on other platforms the attribute is absent and we
-# fall back to 0 (a no-op flag).
-_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-
-# Windows process-priority classes, used to throttle the cjxl/djxl child
-# processes so a large batch does not hog the CPU. The constants only exist
-# on Windows; elsewhere they fall back to 0 (a no-op) and the priority is
-# simply ignored. Keyed by a stable string so the value can be persisted in
-# QSettings and stay readable across platforms.
-_PRIORITY_FLAGS = {
-    "idle": getattr(subprocess, "IDLE_PRIORITY_CLASS", 0),
-    "below_normal": getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0),
-    "normal": getattr(subprocess, "NORMAL_PRIORITY_CLASS", 0),
-    "above_normal": getattr(subprocess, "ABOVE_NORMAL_PRIORITY_CLASS", 0),
-    "high": getattr(subprocess, "HIGH_PRIORITY_CLASS", 0),
-}
-DEFAULT_PRIORITY = "below_normal"
-
 
 def terminate_current():
-    """Terminate every child process currently spawned by this module.
-
-    The parallel pool may run several cjxl/djxl processes at once, so this kills
-    all of them (not just the most recent). Safe to call from a different thread
-    than the ones running _run(). Processes that already exited are skipped.
-
-    ``_run`` no longer pipes stdout/stderr (it redirects to a temp file and waits
-    on the process handle), so terminating the process makes ``proc.wait()``
-    return reliably — there is no pipe-reader thread that could otherwise stall.
-    """
+    """Terminate every child process currently spawned by this module."""
     global _current_process
     for proc in list(_active_processes):
         if proc.poll() is None:
@@ -76,286 +51,72 @@ def terminate_current():
             pass
 
 
+# ── 工具与参数（薄委托）────────────────────────────────────────────────
 def detect_os():
-    """Return a normalized OS id: windows / macos / linux / unknown."""
-    system = platform.system().lower()
-    if system == "windows":
-        return "windows"
-    if system == "darwin":
-        return "macos"
-    if system == "linux":
-        return "linux"
-    return "unknown"
-
-
-def _tool_search_dirs():
-    """Directories to probe for a bundled libjxl copy.
-
-    A frozen bundle (PyInstaller/Nuitka) should be able to run without libjxl
-    on the system PATH: when the tools are shipped next to the executable (or
-    extracted under ``sys._MEIPASS``), we find them there first.
-    """
-    dirs = [os.path.dirname(sys.executable)]
-    meipass = getattr(sys, "_MEIPASS", None)
-    if meipass:
-        dirs.append(meipass)
-    return dirs
-
-
-def _windows_default_dirs():
-    """Common libjxl install locations, generalizing the old single hard-coded path."""
-    return [
-        r"C:\Program Files\libjxl\bin",
-        r"C:\Program Files (x86)\libjxl\bin",
-    ]
+    return _jxl_cli.detect_os()
 
 
 def find_tool(tool_name):
-    """Locate a libjxl executable, preferring a bundled copy over system PATH.
-
-    Search order (so a frozen bundle works without libjxl on PATH):
-      1. next to the executable / PyInstaller ``sys._MEIPASS`` (bundled copy),
-      2. system PATH (``shutil.which``, also trying Windows extensions),
-      3. common libjxl install locations on Windows.
-
-    Returns the absolute path or ``None`` when the tool is nowhere to be found.
-    """
-    # 1) bundled / same-directory copy (works for frozen bundles and dev runs)
-    for d in _tool_search_dirs():
-        for ext in ("", ".exe", ".cmd", ".bat"):
-            cand = os.path.join(d, tool_name + ext)
-            if os.path.isfile(cand):
-                return cand
-    # 2) system PATH
-    found = shutil.which(tool_name)
-    if found:
-        return found
-    if detect_os() == "windows":
-        for ext in (".exe", ".cmd", ".bat"):
-            candidate = shutil.which(tool_name + ext)
-            if candidate:
-                return candidate
-    # 3) common Windows install locations
-    if detect_os() == "windows":
-        for d in _windows_default_dirs():
-            cand = os.path.join(d, tool_name + ".exe")
-            if os.path.isfile(cand):
-                return cand
-    return None
+    return _jxl_cli.find_tool(tool_name)
 
 
 def check_tools():
-    """Return a dict mapping cjxl / djxl to their paths or None."""
-    return {
-        "cjxl": find_tool("cjxl"),
-        "djxl": find_tool("djxl"),
-    }
+    return _jxl_cli.check_tools()
 
 
 def find_jxlinfo():
-    """Locate the jxlinfo tool, preferring a bundled copy (see ``find_tool``).
-
-    jxlinfo prints JPEG XL file metadata from the *header only* (no pixel
-    decode) and is the fast path for judging whether a JXL was produced by
-    lossless JPEG re-encoding. Returns the path or ``None`` when absent.
-    """
-    # 1) bundled / same-directory copy
-    for d in _tool_search_dirs():
-        for ext in ("", ".exe", ".cmd", ".bat"):
-            cand = os.path.join(d, "jxlinfo" + ext)
-            if os.path.isfile(cand):
-                return cand
-    # 2) system PATH
-    found = shutil.which("jxlinfo")
-    if found:
-        return found
-    if detect_os() == "windows":
-        for ext in (".exe", ".cmd", ".bat"):
-            candidate = shutil.which("jxlinfo" + ext)
-            if candidate:
-                return candidate
-    # 3) common Windows install locations
-    if detect_os() == "windows":
-        for d in _windows_default_dirs():
-            cand = os.path.join(d, "jxlinfo.exe")
-            if os.path.isfile(cand):
-                return cand
-    return None
+    return _jxl_cli.find_jxlinfo()
 
 
 def get_cjxl_version():
-    """Return the cjxl version banner, e.g.
-
-    ``JPEG XL encoder v0.12.0 4128790 [_AVX2_,SSE4,SSE2] {Clang 22.1.3}``
-
-    ``--version`` prints ``cjxl v0.12.0 ...``; we normalize the leading
-    ``cjxl `` to ``JPEG XL encoder `` so the banner matches the first line
-    emitted by running cjxl with no arguments. Returns ``None`` when cjxl is
-    missing or its version cannot be read.
-    """
-    path = find_tool("cjxl")
-    if not path:
-        return None
-    try:
-        result = subprocess.run(
-            [path, "--version"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            creationflags=_CREATE_NO_WINDOW,
-        )
-    except (OSError, ValueError):
-        return None
-    line = (result.stdout or result.stderr or "").strip().splitlines()
-    if not line:
-        return None
-    banner = line[0].strip()
-    if banner.startswith("cjxl "):
-        banner = "JPEG XL encoder " + banner[len("cjxl "):]
-    return banner
+    return _jxl_cli.get_cjxl_version()
 
 
 def get_djxl_version():
-    """Return the djxl version banner, e.g.
-
-    ``JPEG XL decoder v0.12.0 4128790 [_AVX2_,SSE4,SSE2] {Clang 22.1.3}``
-
-    ``--version`` prints ``djxl v0.12.0 ...``; we normalize the leading
-    ``djxl `` to ``JPEG XL decoder `` so the banner matches the first line
-    emitted by running djxl with no arguments. Returns ``None`` when djxl is
-    missing or its version cannot be read.
-    """
-    path = find_tool("djxl")
-    if not path:
-        return None
-    try:
-        result = subprocess.run(
-            [path, "--version"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            creationflags=_CREATE_NO_WINDOW,
-        )
-    except (OSError, ValueError):
-        return None
-    line = (result.stdout or result.stderr or "").strip().splitlines()
-    if not line:
-        return None
-    banner = line[0].strip()
-    if banner.startswith("djxl "):
-        banner = "JPEG XL decoder " + banner[len("djxl "):]
-    return banner
-
-
-_cjxl_exr_support = None
+    return _jxl_cli.get_djxl_version()
 
 
 def cjxl_supports_exr():
-    """Return True iff the resolved cjxl build can read OpenEXR (.exr) input.
+    return _jxl_cli.cjxl_supports_exr()
 
-    OpenEXR is NOT compiled into every libjxl build. The official Windows build
-    of libjxl v0.12.0 (and many others) ships a cjxl *without* an EXR decoder:
-    its ``--help`` input-format list omits EXR, the binary contains no "exr"
-    string, and feeding a real .exr yields "Getting pixel data failed." We detect
-    by scanning ``cjxl --help`` for an EXR mention; when absent we treat EXR as
-    unsupported so the UI shows a precise hint instead of a cryptic failure.
-    The result is cached for the process lifetime.
-    """
-    global _cjxl_exr_support
-    if _cjxl_exr_support is not None:
-        return _cjxl_exr_support
-    exe = find_tool("cjxl")
-    if not exe:
-        _cjxl_exr_support = False
-        return False
+
+def build_args(*args, **kwargs):
+    return _jxl_cli.build_args(*args, **kwargs)
+
+
+def parse_encoding_tag(text):
+    return _jxl_cli.parse_encoding_tag(text)
+
+
+def is_jpeg(path):
+    """Return True if ``path`` is a JPEG file by extension（公共接口）。"""
+    return _jxl_cli.is_jpeg(path)
+
+
+# 历史别名：外部旧代码/测试若仍引用 _is_jpeg 不报错；新代码一律用 is_jpeg。
+_is_jpeg = is_jpeg
+
+
+# 共享同一份 JPEG 重建探测缓存，外部 ``converter._jpeg_recon_cache.clear()`` 直接生效。
+_jpeg_recon_cache = _jxl_cli._jpeg_recon_cache
+
+
+def is_lossless_jpeg_jxl(path):
+    """判断 JXL 是否含无损 JPEG 重建数据；动态走本模块 find_jxlinfo/find_tool 以便测试替换。"""
     try:
-        result = subprocess.run(
-            [exe, "--help"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            errors="replace",
-            creationflags=_CREATE_NO_WINDOW,
-            timeout=15,
-        )
-        out = (result.stdout or "") + (result.stderr or "")
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        out = ""
-    supported = "exr" in out.lower()
-    _cjxl_exr_support = supported
-    return supported
-
-
-def build_args(
-    input_path,
-    output_path,
-    effort=7,
-    distance=None,
-    quality=None,
-    lossless_jpeg=None,
-    progressive=False,
-    modular=None,
-    num_threads=None,
-    brotli_effort=None,
-    epf=None,
-    noise=None,
-    resampling=None,
-    container=None,
-    codestream_level=None,
-    faster_decoding=None,
-):
-    """Assemble the cjxl argument list for an encode, WITHOUT running it.
-
-    This is the single source of truth for how UI/worker settings map to cjxl
-    flags. ``encode`` delegates to it, and the GUI's command-preview bar reuses
-    it with placeholder paths so the user sees exactly what will run.
-
-    ``lossless_jpeg`` here is the *resolved* flag value (``None`` / ``0`` / ``1``)
-    — ``None`` means "don't pass the flag". ``encode`` computes that value from
-    its boolean ``lossless_jpeg`` argument plus the JPEG auto-detection rule.
-
-    Every advanced knob defaults to "don't pass" so callers that omit it get the
-    same command as before:
-      * ``progressive`` — pure switch: ``--progressive`` only when truthy.
-      * ``modular`` / ``container`` — value-bool switches: pass e.g.
-        ``--modular=1``; never pass ``=0`` (cjxl rejects bare ``--modular`` and
-        ``=0`` is meaningless noise). ``None`` = omit.
-      * ``faster_decoding`` — multi-level int flag ``--faster_decoding=0..4``
-        (verified on cjxl v0.12.0): higher values improve decode speed at the
-        expense of quality or density, default 0. Any in-range value is valid,
-        including ``=0`` (it is cjxl's default, not noise); ``None`` = omit.
-      * ``num_threads`` / ``brotli_effort`` / ``epf`` / ``noise`` /
-        ``resampling`` / ``codestream_level`` — plain value flags, only appended
-        when not ``None``.
-    """
-    args = ["cjxl", input_path, output_path, "-e", str(effort)]
-    if distance is not None:
-        args += ["-d", str(distance)]
-    if quality is not None:
-        args += ["--quality", str(quality)]
-    if lossless_jpeg is not None:
-        args.append("--lossless_jpeg=%s" % lossless_jpeg)
-    if progressive:
-        args.append("--progressive")
-    if modular is not None:
-        args.append("--modular=%s" % modular)
-    if faster_decoding is not None:
-        args.append("--faster_decoding=%s" % faster_decoding)
-    if num_threads is not None:
-        args += ["--num_threads", str(num_threads)]
-    if brotli_effort is not None:
-        args.append("--brotli_effort=%s" % brotli_effort)
-    if epf is not None:
-        args.append("--epf=%s" % epf)
-    if noise is not None:
-        args.append("--noise=%s" % noise)
-    if resampling is not None:
-        args.append("--resampling=%s" % resampling)
-    if container is not None:
-        args.append("--container=%s" % container)
-    if codestream_level is not None:
-        args.append("--codestream_level=%s" % codestream_level)
-    return args
+        mtime = os.path.getmtime(path)
+    except OSError:
+        return None
+    key = (os.path.abspath(path), mtime)
+    if key in _jpeg_recon_cache:
+        return _jpeg_recon_cache[key]
+    result = _jxl_cli._detect_jpeg_recon(
+        path,
+        find_jxlinfo_fn=lambda: find_jxlinfo(),
+        find_tool_fn=lambda name: find_tool(name),
+    )
+    _jpeg_recon_cache[key] = result
+    return result
 
 
 def encode(
@@ -377,53 +138,15 @@ def encode(
     codestream_level=None,
     faster_decoding=None,
 ):
-    """Run cjxl to encode ``input_path`` into a JPEG XL file at ``output_path``.
-
-    ``effort`` maps to cjxl's ``-e`` (1..9, default 7). The output fidelity is
-    controlled by one of two mutually-exclusive knobs:
-
-    * ``quality`` (0..100, cjxl ``--quality``) — used for lossy / visually
-      lossless output; cjxl derives the Butteraugli distance from it.
-    * ``distance`` (cjxl ``-d``) — an explicit Butteraugli distance. ``0`` means
-      mathematically lossless. ``None`` means "don't pass ``-d`` at all" so cjxl
-      applies its own default (which depends on the input type).
-
-    ``lossless_jpeg`` adds ``--lossless_jpeg=1`` so JPEG inputs are re-encoded
-    losslessly (bit-identical decode) instead of being re-quantised.
-
-    When the input is a JPEG *and* we are targeting lossy output (``quality`` is
-    set but ``lossless_jpeg`` is not), we explicitly pass ``--lossless_jpeg=0``.
-    Newer cjxl (>= 0.12) flips the default of that flag to 1 and additionally
-    forbids ``quality < 100`` while it is 1, so a JPEG fed to lossy mode with the
-    default would crash with zero output. Forcing 0 tells cjxl to decode the JPEG
-    to pixels first and run a real VarDCT encode. Older cjxl defaulted to 0
-    anyway, so the explicit flag is redundant but harmless there — making the
-    behaviour identical across versions.
-
-    The remaining keyword args (``progressive``, ``modular``, ``num_threads``,
-    ``brotli_effort``, ``epf``, ``noise``, ``resampling``, ``container``,
-    ``codestream_level``, ``faster_decoding``) are optional cjxl tuning knobs;
-    see :func:`build_args` for how each maps to a flag. All default to "don't
-    pass", so omitting them reproduces the previous behaviour exactly.
-
-    ``priority`` (one of the ``_PRIORITY_FLAGS`` keys) sets the Windows CPU
-    priority class of the spawned cjxl process. Default: ``below_normal``.
-    """
-    # Resolve the --lossless_jpeg flag value (None / 0 / 1) from the boolean
-    # argument plus the JPEG auto-detection rule described above.
-    lj_flag = None
-    if lossless_jpeg:
-        lj_flag = 1
-    elif _is_jpeg(input_path) and quality is not None:
-        # 有损模式遇到 JPG 输入显式传 0，规避新版默认 1 的崩溃（详见上方说明）。
-        lj_flag = 0
-    args = build_args(
+    """Encode via libjxl CLI; arguments and return contract unchanged."""
+    return _jxl_cli.encode(
         input_path,
         output_path,
         effort=effort,
         distance=distance,
         quality=quality,
-        lossless_jpeg=lj_flag,
+        lossless_jpeg=lossless_jpeg,
+        priority=priority,
         progressive=progressive,
         modular=modular,
         num_threads=num_threads,
@@ -435,172 +158,66 @@ def encode(
         codestream_level=codestream_level,
         faster_decoding=faster_decoding,
     )
-    ok, msg, err = _run(args, priority=priority)
-    # 抓取 cjxl 真实输出的编码标签（如 [Modular, lossless, effort: 7]）；
-    # 解析失败（异常/自定义命令无 Encoding 行）时返回空串，由调用方兜底。
-    tag = parse_encoding_tag(err)
-    return ok, msg, tag
-
-
-def _is_jpeg(path):
-    """Return True if ``path`` looks like a JPEG file by extension."""
-    return str(path).lower().endswith((".jpg", ".jpeg"))
 
 
 def decode(input_path, output_path, priority=DEFAULT_PRIORITY, num_threads=None):
-    """Run djxl to decode a JPEG XL file into output_path.
+    """Decode via djxl; returns ``(ok, message)`` as before."""
+    return _jxl_cli.decode(
+        input_path, output_path, priority=priority, num_threads=num_threads,
+    )
 
-    ``priority`` sets the Windows CPU priority class of the spawned djxl
-    process. Default: ``below_normal``.
 
-    ``num_threads`` maps to djxl's ``--num_threads`` and is **omitted by
-    default** (``None``), matching the previous behaviour. Semantics are
-    identical to cjxl (confirmed via ``djxl -v -v --help``):
+def run_command(args, priority=DEFAULT_PRIORITY):
+    """公共命令执行入口：执行任意命令并返回 ``(ok, message, stderr)``。
 
-      * ``-1`` — let djxl decide from the machine (uses all logical cores)
-      * ``0``  — disable multithreading (single-threaded)
-      * ``N``  — use N worker threads
-
-    Only pass it when the caller deliberately wants to cap the decoder's
-    CPU footprint — measured on a 20-core machine, limiting decode threads
-    makes multi-file batches *slower* (7%~13%), because decoding exposes far
-    less parallelism than encoding.
+    与 ``_run`` 共用同一子进程登记表（内部动态调用 ``_run``），因此：
+    * 用户「自定义命令」无需再触碰私有函数 ``converter._run``；
+    * 强制停止时 ``terminate_current()`` 同样能杀掉自定义命令子进程。
     """
-    args = ["djxl", input_path, output_path]
-    if num_threads is not None:
-        args += ["--num_threads", str(num_threads)]
-    ok, msg, _ = _run(args, priority=priority)
-    return ok, msg
+    return _run(args, priority=priority)
 
 
-def parse_encoding_tag(text):
-    """从 cjxl 真实 stderr 输出里提取编码模式标签（含方括号）。
+def get_jxl_backend() -> _backend_base.Backend:
+    """返回默认 JXL 后端实例（动态绑定本模块 encode/decode/cjxl_supports_exr）。
 
-    cjxl 编码时打印一行 ``Encoding [<codec>, <mode>, effort: N]``（例如
-    ``[Modular, lossless, effort: 7]`` / ``[VarDCT, d1.000, effort: 7]``），
-    抓取方括号完整原文作为状态页每文件的编码描述；无匹配返回空串。
+    上层路由通过该后端发起转换时，测试对 ``converter.encode`` / ``decode`` /
+    ``cjxl_supports_exr`` 的桩依然生效。
     """
-    if not text:
-        return ""
-    m = _ENCODING_TAG_RE.search(text)
-    if not m:
-        return ""
-    return "[" + m.group(1).strip() + "]"
+    import sys as _sys
+    _self = _sys.modules[__name__]
 
+    def _enc(src, dst, **kw):
+        res = _self.encode(src, dst, **kw)
+        return res[0], res[1], (res[2] if len(res) > 2 else "")
 
-# Cache (abspath, mtime) -> bool/None so repeated validation of the same file
-# (e.g. re-running a batch, or switching output format back and forth) does not
-# re-run the detection tool. Invalidated automatically when the file changes.
-_jpeg_recon_cache = {}
+    def _dec(src, dst, **kw):
+        return _self.decode(src, dst, **kw)
 
-
-def is_lossless_jpeg_jxl(path):
-    """判断 JXL 是否由「无损 JPEG 重编码」生成（可经 djxl 比特级还原为原 JPG）。
-
-    优先用 jxlinfo 仅解析文件头（毫秒级），捕获
-    ``JPEG bitstream reconstruction data available`` 即表示是；
-    若 jxlinfo 不可用，回退到 djxl：输出 ``.jpg`` 时若打印
-    ``could not decode losslessly to JPEG`` 警告则说明不是，
-    打印 ``Reconstructed to JPEG.`` 则说明是。
-
-    返回 ``True``（可重建）/ ``False``（不可重建）/ ``None``（无法判定，
-    如工具缺失或文件无法解析），调用方据此决定放行或拦截。
-    """
-    try:
-        mtime = os.path.getmtime(path)
-    except OSError:
-        return None
-    key = (os.path.abspath(path), mtime)
-    if key in _jpeg_recon_cache:
-        return _jpeg_recon_cache[key]
-    result = _detect_jpeg_recon(path)
-    _jpeg_recon_cache[key] = result
-    return result
-
-
-def _detect_jpeg_recon(path):
-    """is_lossless_jpeg_jxl 的实际探测（无缓存）。见该函数文档。"""
-    jxlinfo = find_jxlinfo()
-    if jxlinfo:
-        try:
-            proc = subprocess.run(
-                [jxlinfo, path],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                creationflags=_CREATE_NO_WINDOW,
-            )
-        except (OSError, ValueError):
-            return None
-        out = (proc.stdout or "") + (proc.stderr or "")
-        # jxlinfo 明确打印该行即表示是可比特还原的 JPEG 重编码。
-        if "JPEG bitstream reconstruction data available" in out:
-            return True
-        # 退出码 0 但无该行 → 是其它类型 JXL（非 JPEG 重编码）。
-        if proc.returncode == 0:
-            return False
-        # jxlinfo 解析失败（文件损坏/非 JXL），无法判定。
-        return None
-
-    # 回退：djxl 输出 .jpg，按警告判定。
-    djxl = find_tool("djxl")
-    if not djxl:
-        return None
-    fd, tmp = tempfile.mkstemp(suffix=".jpg")
-    os.close(fd)
-    try:
-        try:
-            proc = subprocess.run(
-                [djxl, path, tmp],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                creationflags=_CREATE_NO_WINDOW,
-            )
-        except (OSError, ValueError):
-            return None
-        err = proc.stderr or ""
-        if "could not decode losslessly to JPEG" in err:
-            return False
-        if "Reconstructed to JPEG" in err:
-            return True
-        return None
-    finally:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
+    return _jxl_cli.JxlCliBackend(
+        encode_fn=_enc,
+        decode_fn=_dec,
+        exr_support_fn=lambda: _self.cjxl_supports_exr(),
+    )
 
 
 def _run(args, priority=DEFAULT_PRIORITY):
     """Execute a command and return (success: bool, message: str, stderr: str).
 
-    用 :class:`subprocess.Popen` 显式 spawn 子进程，并登记到 ``_current_process``
+    用 ``subprocess.Popen`` 显式 spawn 子进程，并登记到 ``_current_process``
     / ``_active_processes`` 供 :func:`terminate_current` 中断。
 
-    **刻意不使用 ``communicate()`` 抓输出**：``communicate()`` 会起读线程读
-    stdout/stderr 管道；在 Windows 上，当子进程被「另一线程」（GUI 线程按停止）
-    经 ``TerminateProcess`` 杀掉时，OS 拆进程是异步的，读线程常常迟迟收不到 EOF，
-    导致 ``communicate()`` 一直阻塞到子进程「自然跑完」——停止按钮形同虚设
-    （真实 cjxl 在 PySide6 QThread / ThreadPoolExecutor 下实测复现：杀进程后
-    communicate 仍卡到自然结束）。
-
-    因此这里把 stderr 重定向到一次性临时文件、stdout 直接丢弃（cjxl/djxl 的像素
-    数据写输出文件，不写 stdout；只有进度/诊断写 stderr），随后用 ``proc.wait()``
-    等待——``WaitForSingleObject`` 在进程退出（无论被杀还是自然结束）后**可靠返回**，
-    完全不涉及管道与读线程，从而让「停止」即时生效。
-
-    命令名 cjxl/djxl/jxlinfo 先经 :func:`find_tool` 解析成完整路径再 spawn（见下）。
+    **刻意不使用 ``communicate()`` 抓输出**：``communicate()`` 在 Windows 上遇到
+    另一线程 ``TerminateProcess`` 杀进程时，读线程常迟迟收不到 EOF 而卡到子进程
+    自然结束。这里把 stderr 重定向到一次性临时文件、stdout 丢弃，再用
+    ``proc.wait()`` 等待，使「强制停止」即时生效。
     """
     global _current_process
-    # 解析已知 libjxl 工具名 -> 完整路径（PATH / 默认安装位 / 同目录均可）。
     if args and args[0] in ("cjxl", "djxl", "jxlinfo"):
         resolved = find_tool(args[0])
         if resolved:
             args = [resolved] + list(args[1:])
     flag = _PRIORITY_FLAGS.get(priority, _PRIORITY_FLAGS[DEFAULT_PRIORITY])
 
-    # stderr 落临时文件；stdout 丢弃。两者都不走 PIPE，避开 communicate() 死锁。
     err_fd, err_path = tempfile.mkstemp(prefix="jxlforge_stderr_", suffix=".txt")
     try:
         try:
@@ -617,7 +234,7 @@ def _run(args, priority=DEFAULT_PRIORITY):
                 pass
             _safe_remove(err_path)
             _current_process = None
-            return False, i18n.t("未找到可执行文件：%s（请确认其已加入系统 PATH）") % args[0]
+            return False, i18n.t("未找到可执行文件：%s（请确认其已加入系统 PATH）") % args[0], ""
         except OSError as exc:
             try:
                 os.close(err_fd)
@@ -625,8 +242,7 @@ def _run(args, priority=DEFAULT_PRIORITY):
                 pass
             _safe_remove(err_path)
             _current_process = None
-            return False, i18n.t("执行命令失败：%s") % exc
-        # Popen 已接管 err_fd 并会关闭它
+            return False, i18n.t("执行命令失败：%s") % exc, ""
         err_fd = None
     except Exception:
         if err_fd is not None:
@@ -643,14 +259,12 @@ def _run(args, priority=DEFAULT_PRIORITY):
         try:
             proc.wait()
         except Exception:
-            # wait() 极少见地抛错，忽略，下面按 returncode 处理
             pass
     finally:
         _active_processes.discard(proc)
         if _current_process is proc:
             _current_process = None
 
-    # 进程已退出，读取 stderr（临时文件可直接读）
     stderr_text = ""
     try:
         with open(err_path, "rb") as fh:

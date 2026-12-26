@@ -52,7 +52,7 @@ Under the hood it wraps [libjxl](https://github.com/libjxl/libjxl) (cjxl / djxl 
 
 This program **does not ship the cjxl / djxl / jxlinfo engines**. Choose your own libjxl version:
 
-1. Install libjxl from the [official libjxl releases](https://github.com/libjxl/libjxl) (recommended: **v0.12.0**, tested in this environment).
+1. Install libjxl from the [official libjxl releases](https://github.com/libjxl/libjxl) (recommended: **v0.13.0**, tested in this environment).
 2. Add the directory containing `cjxl.exe` / `djxl.exe` / `jxlinfo.exe` to your system **PATH**.
 3. Restart this program. The Settings tab will show cjxl/djxl as "Found"; if missing, a popup will guide you before conversion and when previewing JXL.
 
