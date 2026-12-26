@@ -88,9 +88,9 @@ check("WebP -m 范围 0..6 默认 4",
       [w.effort_combo.itemText(i) for i in range(w.effort_combo.count())]
       == [str(i) for i in range(7)]
       and w.effort_combo.currentText() == "4")
-check("WebP 高级参数不再包含 method，新增 sharpness/target_size_kb",
-      list(w._adv_widgets.keys()) == ["preset", "target_size_kb", "metadata",
-                                     "alpha_q", "sharp_yuv", "filter_strength",
+check("WebP 高级参数不再包含 method/metadata，新增 sharpness/target_size_kb",
+      list(w._adv_widgets.keys()) == ["preset", "target_size_kb", "alpha_q",
+                                     "sharp_yuv", "filter_strength",
                                      "sharpness"])
 check("WebP 有损模式质量可用", w.quality_spin.isEnabled())
 check("WebP 有损预览包含 -q 90 与 -m 4",
@@ -113,7 +113,7 @@ for _k in ("preset", "target_size_kb", "sharp_yuv", "filter_strength",
            "sharpness"):
     check("WebP 无损模式禁用仅损参数 %s" % _k,
           not w._adv_widgets[_k][0].isEnabled())
-for _k in ("metadata", "alpha_q"):
+for _k in ("alpha_q",):
     check("WebP 无损模式保留通用参数 %s" % _k,
           w._adv_widgets[_k][0].isEnabled())
 
@@ -525,7 +525,7 @@ check("pipeline → cjpegli 收到 advanced 参数",
 
 opts_w = pipeline._target_options(None, {
     "quality": 55, "lossless": False, "priority": "normal",
-    "advanced": {"preset": "photo", "method": 5, "metadata": "icc",
+    "advanced": {"preset": "photo", "method": 5,
                  "alpha_q": 80, "sharp_yuv": True, "filter_strength": 40,
                  "sharpness": 3, "target_size_kb": 128},
 })

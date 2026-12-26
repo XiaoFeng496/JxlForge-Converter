@@ -250,6 +250,8 @@ def build_args(
     container=None,
     codestream_level=None,
     faster_decoding=None,
+    strip=None,
+    allow_jpeg_reconstruction=None,
 ):
     """Assemble the cjxl argument list for an encode, WITHOUT running it.
 
@@ -284,6 +286,15 @@ def build_args(
         args.append("--container=%s" % container)
     if codestream_level is not None:
         args.append("--codestream_level=%s" % codestream_level)
+    if allow_jpeg_reconstruction is not None:
+        args.append("--allow_jpeg_reconstruction=%s" % int(allow_jpeg_reconstruction))
+    # cjxl -x strip=exif / xmp：剥离指定元数据（用于「保留元数据」开关关闭时）。
+    if strip:
+        keys = (strip if isinstance(strip, (list, tuple, set))
+                else [p.strip() for p in str(strip).split(",")])
+        for key in keys:
+            if key:
+                args += ["-x", "strip=%s" % key]
     return args
 
 
@@ -314,6 +325,8 @@ def encode(
     container=None,
     codestream_level=None,
     faster_decoding=None,
+    strip=None,
+    allow_jpeg_reconstruction=None,
 ):
     """Run cjxl to encode ``input_path`` into a JPEG XL file at ``output_path``.
 
@@ -343,6 +356,8 @@ def encode(
         container=container,
         codestream_level=codestream_level,
         faster_decoding=faster_decoding,
+        strip=strip,
+        allow_jpeg_reconstruction=allow_jpeg_reconstruction,
     )
     ok, msg, err = _default_runner(args, priority=priority)
     tag = parse_encoding_tag(err)

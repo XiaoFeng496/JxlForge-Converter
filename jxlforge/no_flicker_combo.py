@@ -765,8 +765,12 @@ class CustomComboBox(QToolButton):
         # ⚠️ 必须开 mouse tracking：否则鼠标在按钮内部（文字区 ↔ 箭头区）
         # 移动时收不到 mouseMoveEvent，箭头的 hover 高亮不会跟手。
         self.setMouseTracking(True)
-        # 真正的宽度由 sizeHint() 按 CT_ComboBox 算，这里只给一个很松的下限
-        self.setMinimumWidth(60)
+        # ⚠️ 不要在这里设 minimumWidth：真正的宽度由 sizeHint() 按 CT_ComboBox 算。
+        # 曾设过 setMinimumWidth(60)，但 Windows 11 样式下 sizeHint 只有 54：
+        # 外层 SwitchableComboBox 代理按 sizeHint 分到 54px，内部控件却按 60px
+        # 绘制，右侧被代理矩形裁掉一截（下拉框右边框/圆角缺失，看起来像被截断）。
+        # sizeHint 已含样式边框与箭头宽度，且 minimumSizeHint() 返回同一值，
+        # 布局不会把它压窄，无需额外硬下限。
 
         self._list.clicked.connect(self._on_row_activated)
         self._list.activated.connect(self._on_row_activated)

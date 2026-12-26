@@ -3017,7 +3017,10 @@ _ADVANCED_SCHEMA = [
     # 容器输出（全部模式可用）
     {"key": "container", "flag": "--container", "label": "JXL 容器 (--container)",
      "kind": "bool_value", "default": False, "value": 1,
-     "tip": "--container：启用可保留元数据（如 Exif、XMP、ICC 颜色配置等）。",
+     "default_checked": True, "persist_key": "container_v2",
+     "tip": "「--container」：勾选启用 JXL 容器（可存放 Exif、XMP 等元数据）；"
+            "取消勾选使用 --container=0 输出纯码流，Exif/XMP 将不保留"
+            "（ICC 颜色配置仍保存在图像码流中）。",
      "group": "容器输出", "modes": ("lossy", "lossless", "lossless_jpeg")},
     {"key": "codestream_level", "flag": "--codestream_level", "label": "码流等级 (--codestream_level)",
      "kind": "int", "default": 5, "min": 0, "max": 10,
@@ -3067,12 +3070,6 @@ _ADVANCED_SCHEMA_WEBP = [
      "kind": "int", "default": 128, "min": 1, "max": 1048576,
      "group": "WebP 编码", "modes": ("lossy",),
      "tip": "-size：目标文件大小（单位 KB）；cwebp 会朝该大小调节压缩，仅支持有损模式。"},
-    {"key": "metadata", "label": "元数据保留 (-metadata)",
-     "kind": "choice", "default": "all",
-     "choices": [("all", "全部 (all)"), ("none", "不保留 (none)"),
-                 ("exif", "Exif"), ("icc", "ICC"), ("xmp", "XMP")],
-     "group": "WebP 编码", "modes": ("lossy", "lossless"),
-     "tip": "-metadata：从输入复制的元数据项；默认保留全部（all）。"},
     {"key": "alpha_q", "label": "透明度压缩质量 (-alpha_q)",
      "kind": "int", "default": 100, "min": 0, "max": 100,
      "group": "WebP 质量", "modes": ("lossy", "lossless"),
@@ -3131,17 +3128,22 @@ _ADVANCED_SCHEMAS = {
 _FORMAT_CAPS = {
     "jxl": {"modes": ("lossy", "lossless", "lossless_jpeg"),
             "speed": True, "quality": True, "has_command": True,
-            "preferred_mode": "lossy"},
+            "metadata": True, "icc": True, "preferred_mode": "lossy"},
     "jpg": {"modes": ("lossy",), "speed": False, "quality": True,
-            "has_command": True, "preferred_mode": "lossy"},
+            "has_command": True, "metadata": True, "icc": True,
+            "preferred_mode": "lossy"},
     "webp": {"modes": ("lossy", "lossless"), "speed": True, "quality": True,
-             "has_command": True, "preferred_mode": "lossy"},
+             "has_command": True, "metadata": True, "icc": True,
+             "preferred_mode": "lossy"},
     "avif": {"modes": ("lossy", "lossless"), "speed": True, "quality": True,
-             "has_command": True, "preferred_mode": "lossy"},
+             "has_command": True, "metadata": True, "icc": True,
+             "preferred_mode": "lossy"},
     "png": {"modes": ("lossless",), "speed": True, "quality": False,
-            "has_command": False, "preferred_mode": "lossless"},
+            "has_command": False, "metadata": True, "icc": True,
+            "preferred_mode": "lossless"},
     "bmp": {"modes": ("lossless",), "speed": False, "quality": False,
-            "has_command": False, "preferred_mode": "lossless"},
+            "has_command": False, "metadata": False, "icc": False,
+            "preferred_mode": "lossless"},
 }
 
 # 「速度/质量权衡」控件随输出格式切换为对应的压缩级别参数：
@@ -4149,6 +4151,12 @@ class MainWindow(QMainWindow):
         mode_row.addWidget(self.lossless_radio)
         mode_row.addWidget(self.lossless_jpeg_radio)
         mode_row.addStretch(1)
+        # 速度/质量权衡（压缩级别）与编码模式同一行右对齐：随格式切换为
+        # --effort / -m / -s / compress_level。此前「右侧被裁掉一截」的根因是
+        # 自绘下拉原型固定设了 minimumWidth(60)，而 Windows 11 样式下其
+        # sizeHint 只有 54：SwitchableComboBox 代理按 54px 布局，内部控件按
+        # 60px 绘制，右边框/圆角被代理矩形裁掉。已移除该硬下限（sizeHint 才是
+        # 样式算出的完整宽度），与是否单独成行无关，故保持与模式单选同一行。
         self.effort_label = QLabel(i18n.t("速度/质量权衡 (--effort)："))
         mode_row.addWidget(self.effort_label)
         self.effort_combo = NoFlickerComboBox()
@@ -4420,6 +4428,24 @@ class MainWindow(QMainWindow):
         _ts_row.addStretch(1)
         options_layout.addLayout(_ts_row)
 
+        # 大一统「保留元数据 / 保留颜色配置」开关（类似 XnConvert，对所有格式生效）：
+        # 默认均勾选，尽量保留输入的 EXIF/XMP 等元数据与 ICC 颜色配置；
+        # 不支持的格式由 _refresh_encoding_controls 自动禁用并说明。
+        self.keep_metadata_check = QCheckBox(i18n.t("保留元数据"))
+        self.keep_metadata_check.setChecked(True)
+        self.keep_metadata_check.setToolTip(i18n.t(
+            "勾选后尽量保留输入的 EXIF/XMP 等元数据；取消勾选则从输出剥离元数据。"))
+        self.keep_metadata_check.toggled.connect(self._on_keep_meta_icc_changed)
+        options_layout.addWidget(self.keep_metadata_check)
+
+        self.keep_icc_check = QCheckBox(i18n.t("保留颜色配置"))
+        self.keep_icc_check.setChecked(True)
+        self.keep_icc_check.setToolTip(i18n.t(
+            "勾选后尽量保留输入的 ICC 颜色配置；取消勾选则剥离颜色配置"
+            "（按目标格式默认色彩空间解释）。"))
+        self.keep_icc_check.toggled.connect(self._on_keep_meta_icc_changed)
+        options_layout.addWidget(self.keep_icc_check)
+
         # 「删除原文件」：勾选后，转换成功的原文件在批处理结束后移入回收站，
         # 失败的源文件保持不变。默认不勾选（保守，避免误删）。
         self.delete_original_check = QCheckBox(i18n.t("删除原文件（成功转换后移入回收站）"))
@@ -4615,7 +4641,7 @@ class MainWindow(QMainWindow):
         for s in schema:
             row = QHBoxLayout()
             check = QCheckBox(i18n.t(s["label"]))
-            check.setChecked(False)
+            check.setChecked(bool(s.get("default_checked", False)))
             tip = s.get("tip")
             rendered_tip = None
             if tip:
@@ -4703,6 +4729,10 @@ class MainWindow(QMainWindow):
         for s in self._current_adv_schema():
             if mode not in s["modes"]:
                 continue
+            if s["key"] == "container":
+                # 容器开关始终显式传 0/1（由 _current_jxl_container 提供），
+                # 不受「勾选才收集」的高级参数约定限制。
+                continue
             check, val_w, _ = self._adv_widgets[s["key"]]
             if not check.isEnabled() or not check.isChecked():
                 continue
@@ -4736,7 +4766,7 @@ class MainWindow(QMainWindow):
         mode = self._current_encode_mode()
         n = 0
         for s in self._current_adv_schema():
-            if mode not in s["modes"]:
+            if mode not in s["modes"] or s["key"] == "container":
                 continue
             check, _, _ = self._adv_widgets[s["key"]]
             if check.isEnabled() and check.isChecked():
@@ -4754,6 +4784,10 @@ class MainWindow(QMainWindow):
             return
         fmt = self._current_output_format()
         mode = self._current_encode_mode()
+        _kmc = getattr(self, "keep_metadata_check", None)
+        keep_meta = True if _kmc is None else _kmc.isChecked()
+        _kic = getattr(self, "keep_icc_check", None)
+        keep_icc = True if _kic is None else _kic.isChecked()
         lang_now = i18n.current_language()
         inp_now = "<input>" if lang_now == "en_US" else "<输入>"
         out_now = "<output>" if lang_now == "en_US" else "<输出>"
@@ -4778,7 +4812,7 @@ class MainWindow(QMainWindow):
                 inp_now, out_now, quality=self.quality_spin.value(),
                 lossless=(mode == "lossless"),
                 preset=adv.get("preset"), method=adv.get("method"),
-                metadata=adv.get("metadata", "all"),
+                metadata=self._webp_metadata_mode(),
                 alpha_q=adv.get("alpha_q"),
                 sharp_yuv=bool(adv.get("sharp_yuv", False)),
                 filter_strength=adv.get("filter_strength"),
@@ -4797,6 +4831,9 @@ class MainWindow(QMainWindow):
                 subsampling=adv.get("subsampling"),
                 yuv_range=adv.get("yuv_range"),
                 progressive=bool(adv.get("progressive", False)),
+                ignore_exif=not keep_meta,
+                ignore_xmp=not keep_meta,
+                ignore_icc=not keep_icc,
             )
             self.cmd_edit.setText(" ".join(args))
             return
@@ -4826,9 +4863,15 @@ class MainWindow(QMainWindow):
         elif quality is not None and self.input_files:
             if any(converter.is_jpeg(p) for p in self.input_files):
                 lj_flag = 0
+        adv["container"] = self._current_jxl_container()
+        jxl_extra = {}
+        if not keep_meta:
+            jxl_extra["strip"] = ("exif", "xmp")
+            if lj_flag:
+                jxl_extra["allow_jpeg_reconstruction"] = 0
         args = converter.build_args(
             inp_now, out_now, effort=effort, distance=distance,
-            quality=quality, lossless_jpeg=lj_flag, **adv,
+            quality=quality, lossless_jpeg=lj_flag, **adv, **jxl_extra,
         )
         self.cmd_edit.setText(" ".join(args))
 
@@ -4877,6 +4920,10 @@ class MainWindow(QMainWindow):
                 check.setEnabled(False)
                 if val_w is not None:
                     val_w.setEnabled(False)
+        for _cb in (getattr(self, "keep_metadata_check", None),
+                    getattr(self, "keep_icc_check", None)):
+            if _cb is not None:
+                _cb.setEnabled(False)
         self.adv_threads_toggle.setEnabled(False)
         self.adv_num_threads_toggle.setEnabled(False)
         self.adv_effort10_toggle.setEnabled(False)
@@ -4954,7 +5001,7 @@ class MainWindow(QMainWindow):
         """将当前输出格式的高级参数复位为默认（不勾选、值回默认、不传递）。"""
         for s in self._current_adv_schema():
             check, val_w, _ = self._adv_widgets[s["key"]]
-            check.setChecked(False)
+            check.setChecked(bool(s.get("default_checked", False)))
             if val_w is not None:
                 if s["kind"] == "choice":
                     idx = val_w.findData(s["default"])
@@ -4981,9 +5028,10 @@ class MainWindow(QMainWindow):
                 if key not in widgets:
                     continue
                 check, val_w, _ = widgets[key]
-                settings.setValue("adv_%s%s_on" % (prefix, key), check.isChecked())
+                pkey = s.get("persist_key", key)
+                settings.setValue("adv_%s%s_on" % (prefix, pkey), check.isChecked())
                 if val_w is not None:
-                    settings.setValue("adv_%s%s_val" % (prefix, key),
+                    settings.setValue("adv_%s%s_val" % (prefix, pkey),
                                       self._adv_value(s, widgets))
 
     def _load_advanced(self, settings):
@@ -4998,10 +5046,12 @@ class MainWindow(QMainWindow):
                     if key not in widgets:
                         continue
                     check, val_w, _ = widgets[key]
-                    on = settings.value("adv_%s%s_on" % (prefix, key), False)
-                    check.setChecked(on in (True, "true", "True", "1"))
+                    pkey = s.get("persist_key", key)
+                    on = settings.value("adv_%s%s_on" % (prefix, pkey),
+                                        bool(s.get("default_checked", False)))
+                    check.setChecked(on in (True, 1, "1", "true", "True", "TRUE"))
                     if val_w is not None:
-                        raw = settings.value("adv_%s%s_val" % (prefix, key),
+                        raw = settings.value("adv_%s%s_val" % (prefix, pkey),
                                              s["default"])
                         try:
                             val = type(s["default"])(raw)
@@ -6208,6 +6258,13 @@ class MainWindow(QMainWindow):
         settings.setValue("on_exist", on_exist)
         # 删除原文件：勾选后成功转换的源文件移入回收站（QSettings 直接存 bool）。
         settings.setValue("delete_original", self.delete_original_check.isChecked())
+        # 大一统元数据 / 颜色配置开关。
+        _kmc = getattr(self, "keep_metadata_check", None)
+        _kic = getattr(self, "keep_icc_check", None)
+        if _kmc is not None:
+            settings.setValue("keep_metadata", _kmc.isChecked())
+        if _kic is not None:
+            settings.setValue("keep_icc", _kic.isChecked())
         # 保持时间戳：输出文件继承原文件的创建/修改时间（QSettings 直接存 bool）。
         settings.setValue("preserve_ctime", self.preserve_ctime_check.isChecked())
         settings.setValue("preserve_mtime", self.preserve_mtime_check.isChecked())
@@ -6305,6 +6362,15 @@ class MainWindow(QMainWindow):
         # 恢复「删除原文件」勾选状态（INI 把 bool 存为字符串，需显式解析）。
         self.delete_original_check.setChecked(
             str(settings.value("delete_original", False)).strip().lower()
+            in ("true", "1", "yes", "on")
+        )
+        # 恢复大一统元数据 / 颜色配置开关（缺失时默认保留=True）。
+        self.keep_metadata_check.setChecked(
+            str(settings.value("keep_metadata", True)).strip().lower()
+            in ("true", "1", "yes", "on")
+        )
+        self.keep_icc_check.setChecked(
+            str(settings.value("keep_icc", True)).strip().lower()
             in ("true", "1", "yes", "on")
         )
         # 恢复「保持原创建时间」/「保持原修改时间」勾选状态（同 delete_original 解析）。
@@ -9131,6 +9197,29 @@ class MainWindow(QMainWindow):
         except (TypeError, ValueError):
             return None
 
+    def _current_jxl_container(self):
+        """JXL 容器开关显式取值：勾选=1，取消勾选=0（修复原先关不掉的问题）。"""
+        w = getattr(self, "_format_adv_widgets", {}).get("jxl", {}).get("container")
+        return 1 if (w and w[0].isChecked()) else 0
+
+    def _webp_metadata_mode(self):
+        """按大一统开关推导 cwebp -metadata 取值。
+
+        Windows 版 cwebp 本身只支持读取/写入 ICC（EXIF/XMP 不受支持），
+        所以命令行只按「保留颜色配置」取 icc / none；EXIF/XMP 由 pipeline
+        在编码完成后按 WebP RIFF 规范手动注入 EXIF / XMP chunk。
+        """
+        keep_icc = (getattr(self, "keep_icc_check", None) is None
+                    or self.keep_icc_check.isChecked())
+        return "icc" if keep_icc else "none"
+
+    def _on_keep_meta_icc_changed(self, *_):
+        """大一统元数据/颜色配置开关变更：持久化并刷新命令预览。"""
+        if getattr(self, "_jxl_loading", False):
+            return
+        self._save_jxl_output()
+        self._update_cmd_preview()
+
     def _refresh_speed_control(self):
         """按输出格式 × 编码模式切换「速度/质量权衡」的标签/范围/取值。
 
@@ -9243,6 +9332,23 @@ class MainWindow(QMainWindow):
             avif_on = fmt == "avif"
             self.avif_depth_label.setEnabled(avif_on)
             self.avif_depth_combo.setEnabled(avif_on)
+
+        # 大一统元数据 / 颜色配置开关：不支持的格式自动禁用并说明。
+        if hasattr(self, "keep_metadata_check"):
+            meta_ok = bool(caps.get("metadata", True))
+            self.keep_metadata_check.setEnabled(meta_ok)
+            self.keep_metadata_check.setToolTip(
+                i18n.t("勾选后尽量保留输入的 EXIF/XMP 等元数据；取消勾选则从输出剥离元数据。")
+                if meta_ok else
+                i18n.t("当前输出格式不支持保留 EXIF/XMP 元数据（如 BMP 不支持元数据）。"))
+        if hasattr(self, "keep_icc_check"):
+            icc_ok = bool(caps.get("icc", True))
+            self.keep_icc_check.setEnabled(icc_ok)
+            self.keep_icc_check.setToolTip(
+                i18n.t("勾选后尽量保留输入的 ICC 颜色配置；取消勾选则剥离颜色配置"
+                       "（按目标格式默认色彩空间解释）。")
+                if icc_ok else
+                i18n.t("当前输出格式不支持保留颜色配置（BMP 不存储 ICC）。"))
 
         # 高级参数（当前格式面板）
         for s in self._current_adv_schema():
@@ -9374,6 +9480,9 @@ class MainWindow(QMainWindow):
         # 收集高级参数（数据驱动）。distance 若被显式勾选，则覆盖 quality
         # （两者互斥：用 -d 距离时不再传 --quality）。
         adv = self._collect_advanced(mode)
+        if _fmt_now == "jxl":
+            # 容器开关始终显式传 --container=0/1（不再依赖 cjxl 默认值）。
+            adv["container"] = self._current_jxl_container()
         dist_val = adv.pop("distance", None)
         if dist_val is not None:
             distance = dist_val
@@ -9629,6 +9738,8 @@ class MainWindow(QMainWindow):
             "avif_depth": self._current_avif_depth(),
             "delete_original": self.delete_original_check.isChecked(),
             "discard_if_larger": self.discard_if_larger_check.isChecked(),
+            "keep_metadata": self.keep_metadata_check.isChecked(),
+            "keep_icc": self.keep_icc_check.isChecked(),
             "preserve_ctime": self.preserve_ctime_check.isChecked(),
             "preserve_mtime": self.preserve_mtime_check.isChecked(),
         }
@@ -10143,6 +10254,7 @@ class ConvertWorker(QThread):
              out_fmt="jxl", discard_if_larger=False,
              delete_original=False, avif_depth=8,
              preserve_ctime=False, preserve_mtime=False,
+             keep_metadata=True, keep_icc=True,
              high_depth_policy=pipeline.DEFAULT_HIGH_DEPTH_POLICY):
         super().__init__()
         self.jobs = jobs
@@ -10181,6 +10293,9 @@ class ConvertWorker(QThread):
         # 保持时间戳：成功转换后是否把输出文件的时间属性还原为与原文件一致。
         self.preserve_ctime = preserve_ctime
         self.preserve_mtime = preserve_mtime
+        # 大一统元数据 / 颜色配置开关（对所有输出格式生效，不支持的格式由 pipeline 忽略）。
+        self.keep_metadata = keep_metadata
+        self.keep_icc = keep_icc
         # 高位深策略：preserve=优先走 16bit 保位深链（不可保深时按策略 A 降位并警告）
         self.high_depth_policy = high_depth_policy
         # 收集「成功转换」的源文件路径，供主线程在转换结束后移入回收站。
@@ -10215,6 +10330,8 @@ class ConvertWorker(QThread):
             # 非 JXL 目标的高级参数（键名与对应后端 build_args 参数一致）；
             # JXL 目标的参数已由 _encode_kwargs 透传，无需重复。
             "advanced": dict(self.advanced) if getattr(self, "_out_fmt", "jxl") != "jxl" else {},
+            "keep_metadata": bool(getattr(self, "keep_metadata", True)),
+            "keep_icc": bool(getattr(self, "keep_icc", True)),
         }
 
     def _encode_kwargs(self):
@@ -10395,6 +10512,7 @@ class ConvertWorker(QThread):
             src, out_path, tmp_files, native_error=native_error,
             encode_kwargs=self._encode_kwargs(), warnings=warnings,
             high_depth_policy=self.high_depth_policy,
+            target_opts=self._target_opts(),
         )
         return res[0], res[1], res.tag
 

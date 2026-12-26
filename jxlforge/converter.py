@@ -137,6 +137,8 @@ def encode(
     container=None,
     codestream_level=None,
     faster_decoding=None,
+    strip=None,
+    allow_jpeg_reconstruction=None,
 ):
     """Encode via libjxl CLI; arguments and return contract unchanged."""
     return _jxl_cli.encode(
@@ -157,6 +159,8 @@ def encode(
         container=container,
         codestream_level=codestream_level,
         faster_decoding=faster_decoding,
+        strip=strip,
+        allow_jpeg_reconstruction=allow_jpeg_reconstruction,
     )
 
 

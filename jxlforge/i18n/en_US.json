@@ -633,5 +633,13 @@
   "压缩方法 (-m)：": "Compression method (-m):",
   "编码速度 (-s)：": "Encoding speed (-s):",
   "压缩等级 (compress_level)：": "Compression level (compress_level):",
-  "如非必要，不建议使用AVIF无损模式": "AVIF lossless mode is not recommended unless necessary"
+  "如非必要，不建议使用AVIF无损模式": "AVIF lossless mode is not recommended unless necessary",
+  "保留元数据": "Keep metadata",
+  "保留颜色配置": "Keep color profile",
+  "勾选后尽量保留输入的 EXIF/XMP 等元数据；取消勾选则从输出剥离元数据。": "When checked, keep input EXIF/XMP metadata whenever possible; when unchecked, strip metadata from the output.",
+  "勾选后尽量保留输入的 ICC 颜色配置；取消勾选则剥离颜色配置（按目标格式默认色彩空间解释）。": "When checked, keep the input ICC color profile whenever possible; when unchecked, strip the color profile (the image is interpreted using the target format's default color space).",
+  "当前输出格式不支持保留 EXIF/XMP 元数据（如 BMP 不支持元数据）。": "The current output format cannot keep EXIF/XMP metadata (for example, BMP supports no metadata).",
+  "当前输出格式不支持保留颜色配置（BMP 不存储 ICC）。": "The current output format cannot keep the color profile (BMP does not store ICC).",
+  "已按「保留颜色配置」关闭剥离 ICC 后编码完成。": "Encoded after stripping ICC because \"Keep color profile\" is turned off.",
+  "「--container」：勾选启用 JXL 容器（可存放 Exif、XMP 等元数据）；取消勾选使用 --container=0 输出纯码流，Exif/XMP 将不保留（ICC 颜色配置仍保存在图像码流中）。": "\"--container\": when checked, enables the JXL container (can store Exif, XMP and other metadata); when unchecked, passes --container=0 to output a bare codestream, which drops Exif/XMP (the ICC color profile is still stored in the codestream)."
 }

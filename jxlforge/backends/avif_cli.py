@@ -22,7 +22,8 @@ def find_tool(name):
 
 def build_args(input_path, output_path, quality=90, lossless=False, depth=8,
                speed=None, subsampling=None, jobs=None, yuv_range=None,
-               progressive=False):
+               progressive=False, ignore_exif=False, ignore_xmp=False,
+               ignore_icc=False):
     d = 8 if depth is None else int(depth)
     if d not in (8, 10, 12):
         d = 8
@@ -51,12 +52,20 @@ def build_args(input_path, output_path, quality=90, lossless=False, depth=8,
         args.append("--progressive")
     if jobs is not None:
         args += ["-j", str(int(jobs))]
+    # 「保留元数据 / 颜色配置」总开关关闭时，让 avifenc 忽略输入中的对应元数据。
+    if ignore_exif:
+        args.append("--ignore-exif")
+    if ignore_xmp:
+        args.append("--ignore-xmp")
+    if ignore_icc:
+        args.append("--ignore-icc")
     return args
 
 
 def encode(input_path, output_path, quality=90, lossless=False, depth=8,
            speed=None, subsampling=None, jobs=None, yuv_range=None,
-           progressive=False, priority=None):
+           progressive=False, priority=None, ignore_exif=False, ignore_xmp=False,
+           ignore_icc=False):
     """Run avifenc; returns ``(ok, message, tag)``."""
     from .. import converter
     exe = find_tool("avifenc")
@@ -66,7 +75,9 @@ def encode(input_path, output_path, quality=90, lossless=False, depth=8,
         priority = converter.DEFAULT_PRIORITY
     args = build_args(input_path, output_path, quality=quality, lossless=lossless,
                       depth=depth, speed=speed, subsampling=subsampling, jobs=jobs,
-                      yuv_range=yuv_range, progressive=progressive)
+                      yuv_range=yuv_range, progressive=progressive,
+                      ignore_exif=ignore_exif, ignore_xmp=ignore_xmp,
+                      ignore_icc=ignore_icc)
     args[0] = exe
     ok, msg, _err = converter.run_command(args, priority=priority)
     if lossless:
