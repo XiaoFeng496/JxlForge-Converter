@@ -3068,19 +3068,24 @@ _ADVANCED_SCHEMA_WEBP = [
      "tip": "-preset：按场景预设一组压缩参数（必须最先应用，覆盖其它默认值）。"},
     {"key": "alpha_q", "label": "透明度压缩质量 (-alpha_q)",
      "kind": "int", "default": 100, "min": 0, "max": 100,
-     "group": "WebP 质量", "modes": ("lossy", "lossless"),
+     "group": "WebP 编码", "modes": ("lossy", "lossless"),
      "tip": "-alpha_q 0–100：透明通道的压缩质量（100=最高质量）。"},
+    {"key": "exact", "label": "保留透明区 RGB (-exact)",
+     "kind": "switch", "default_checked": True,
+     "group": "WebP 编码", "modes": ("lossless",),
+     "tip": "-exact：无损模式下保留完全透明像素中不可见的 RGB 值"
+     "（体积可能略增）；取消勾选可减小文件。"},
     {"key": "sharp_yuv", "label": "高精度 RGB→YUV (-sharp_yuv)",
      "kind": "switch", "default": False,
-     "group": "WebP 质量", "modes": ("lossy",),
+     "group": "WebP 编码", "modes": ("lossy",),
      "tip": "-sharp_yuv：使用更精确（也略慢）的 RGB→YUV 转换，改善文字/边缘彩色。"},
     {"key": "filter_strength", "label": "滤波强度 (-f)",
      "kind": "int", "default": 60, "min": 0, "max": 100,
-     "group": "WebP 质量", "modes": ("lossy",),
+     "group": "WebP 编码", "modes": ("lossy",),
      "tip": "-f 0–100：循环滤波强度，越高越平滑（默认 60）。"},
     {"key": "sharpness", "label": "滤镜锐度 (-sharpness)",
      "kind": "int", "default": 0, "min": 0, "max": 7,
-     "group": "WebP 质量", "modes": ("lossy",),
+     "group": "WebP 编码", "modes": ("lossy",),
      "tip": "-sharpness 0–7：滤波锐度，0 最锐利、7 最柔和（默认 0）。"},
 ]
 
@@ -3345,6 +3350,10 @@ class MainWindow(QMainWindow):
         # AVIF -s / PNG compress_level），各格式（WebP 按模式区分）独立记忆取值。
         self._speed_memory = _default_speed_memory()
         self._speed_context = None
+        # 质量条取值记忆：默认上下文（各格式有损）90，WebP 无损「无损压缩强度」
+        # 独立为 100（cwebp -q 100 = 最大压缩率，保持既有默认行为）。
+        self._quality_memory = {"default": 90, "webp_lossless": 100}
+        self._quality_context = None
         # Output-location / filename persistence state.
         self._folder_history = []      # historical custom output folders (most recent first)
         self._output_loading = False   # guard to suppress saves while restoring
@@ -4105,11 +4114,9 @@ class MainWindow(QMainWindow):
         self.format_hint_label.setStyleSheet("color: #888; font-size: 11px;")
         fmt_row.addWidget(self.format_hint_label)
         # 选择 AVIF 输出且为无损模式时，在格式右侧提示不建议使用无损。
-        self.avif_lossless_hint_label = QLabel(
-            i18n.t("如非必要，不建议使用AVIF无损模式"))
+        self.avif_lossless_hint_label = QLabel(i18n.t("如非必要，不建议使用AVIF无损模式"))
         self.avif_lossless_hint_label.setVisible(False)
-        self.avif_lossless_hint_label.setStyleSheet(
-            "color: #c77a00; font-size: 11px;")
+        self.avif_lossless_hint_label.setStyleSheet("color: #888; font-size: 11px;")
         fmt_row.addWidget(self.avif_lossless_hint_label)
         # 切换输出格式时立即刷新命令预览/提示/各格式专属高级参数与控件可用性。
         self.format_combo.currentTextChanged.connect(
@@ -4487,10 +4494,10 @@ class MainWindow(QMainWindow):
         opt_left.addWidget(self.delete_original_check)
 
         # 第 1 行的「当输出文件已经存在时：」独占整行，第 2 行起左右分列。
-        # 右列后加一段固定留白，避免右列紧贴分组框右边框、比例失衡。
+        # 两列 stretch 均为 1（1:1 按比例放置）：窗口放大时两列同步按比例伸展，
+        # 右列从整行中点起、不会贴到最右边框，中间也不会出现一大片空白。
         opt_columns.addLayout(opt_left, 1)
-        opt_columns.addLayout(opt_right)
-        opt_columns.addSpacing(28)
+        opt_columns.addLayout(opt_right, 1)
         options_layout.addLayout(opt_columns)
 
         # ---- 转换完毕之后的后处理动作 ----
@@ -4791,6 +4798,10 @@ class MainWindow(QMainWindow):
         # WebP「目标文件大小」模式：从主参数区输入框收集 -size 参数。
         if fmt == "webp" and mode == "target_size":
             adv["target_size_kb"] = self.target_size_spin.value()
+        # WebP 无损：-exact 是「勾选即传、不勾即不传」的开关，必须显式携带
+        # False，否则后端默认 True 会让取消勾选无效。
+        if fmt == "webp" and mode == "lossless":
+            adv["exact"] = self._adv_widgets["exact"][0].isChecked()
         return adv
 
     def _on_any_adv_changed(self, *_):
@@ -4856,6 +4867,7 @@ class MainWindow(QMainWindow):
                 filter_strength=adv.get("filter_strength"),
                 sharpness=adv.get("sharpness"),
                 target_size_kb=adv.get("target_size_kb"),
+                exact=bool(adv.get("exact", True)),
             )
             self.cmd_edit.setText(" ".join(args))
             return
@@ -6278,7 +6290,10 @@ class MainWindow(QMainWindow):
         settings = QSettings()
         settings.beginGroup("jxl_output")
         settings.setValue("mode", self._current_encode_mode())
-        settings.setValue("quality", self.quality_spin.value())
+        self._sync_quality_memory()
+        settings.setValue("quality", self._quality_memory.get("default", 90))
+        settings.setValue("webp_lossless_quality",
+                          self._quality_memory.get("webp_lossless", 100))
         settings.setValue("target_size_kb", self.target_size_spin.value())
         # 各格式「速度/质量权衡」取值：JXL 沿用旧键 effort，其余按格式/模式独立存。
         self._sync_speed_memory()
@@ -6360,7 +6375,16 @@ class MainWindow(QMainWindow):
         settings = QSettings()
         settings.beginGroup("jxl_output")
         mode = settings.value("mode", "lossy")
-        quality = int(settings.value("quality", 90))
+        # 质量条按上下文独立恢复：默认 90、WebP 无损压缩强度默认 100。
+        try:
+            self._quality_memory["default"] = int(settings.value("quality", 90))
+        except (TypeError, ValueError):
+            self._quality_memory["default"] = 90
+        try:
+            self._quality_memory["webp_lossless"] = int(
+                settings.value("webp_lossless_quality", 100))
+        except (TypeError, ValueError):
+            self._quality_memory["webp_lossless"] = 100
         # 先恢复各格式「速度/质量权衡」取值，恢复模式/格式时控件即可取到。
         self._load_speed_memory(settings)
         if mode == "target_size":
@@ -6377,17 +6401,27 @@ class MainWindow(QMainWindow):
         self._on_encode_mode_changed()
         # Restore the advanced params now that the per-mode enable state is set.
         self._load_advanced(settings)
-        # Restore the displayed values; a disabled quality control still keeps
-        # its value so returning to 有損 reuses it.
-        self.quality_spin.setValue(quality)
-        self.quality_slider.setValue(quality)
+        # 质量条（含 WebP 无损压缩强度）的显示值已由 _refresh_quality_control
+        # 按当前上下文从 _quality_memory 恢复，此处不再统一覆盖。
         try:
             self.target_size_spin.setValue(
                 int(settings.value("target_size_kb", 128)))
         except (TypeError, ValueError):
             self.target_size_spin.setValue(128)
-        # 恢复输出格式（JXL / PNG / JPG）。findText 校验避免脏 ini 触发异常。
+        # 恢复输出格式（JXL / PNG / JPG / WebP / AVIF / BMP）。findText 校验避免
+        # 脏 ini 触发异常。先把持久化的模式写进格式模式记忆，否则
+        # _on_output_format_changed 会用 preferred_mode 覆盖（如 WebP 无损重启后
+        # 被错误切回有损，导致「无损压缩强度」设置失效）。
         fmt = settings.value("output_format", "JPEG XL (*.jxl)")
+        _fmt_key = None
+        for _k in ("webp", "avif", "bmp", "jpg", "png"):
+            if _k in fmt.lower():
+                _fmt_key = _k
+                break
+        if _fmt_key is None:
+            _fmt_key = "jxl"
+        if mode in _FORMAT_CAPS.get(_fmt_key, {}).get("modes", ()):
+            self._fmt_mode_memory[_fmt_key] = mode
         if self.format_combo.findText(fmt) >= 0:
             self.format_combo.setCurrentText(fmt)
         depth_txt = settings.value("avif_depth", "8-bit")
@@ -9328,6 +9362,47 @@ class MainWindow(QMainWindow):
         self._save_jxl_output()
         self._update_cmd_preview()
 
+    def _quality_context_key(self, fmt, mode):
+        """质量条取值记忆键：仅 WebP 无损使用独立上下文（无损压缩强度）。"""
+        return "webp_lossless" if fmt == "webp" and mode == "lossless" else "default"
+
+    def _sync_quality_memory(self):
+        """把质量条当前值写回切换前上下文的记忆项。"""
+        key = getattr(self, "_quality_context", None)
+        if key is not None:
+            self._quality_memory[key] = self.quality_spin.value()
+
+    def _refresh_quality_control(self, fmt, mode, caps):
+        """按格式 × 模式切换质量条的标签/tooltip/取值，返回是否启用。
+
+        - WebP 无损：标签「无损压缩强度 (-q)」，tooltip 说明值越大压缩越充分、
+          文件越小但耗时更长、不影响无损画质；数值默认 100、独立记忆。
+        - 其余有损模式：标签「质量 (--quality)」，沿用原有取值与默认 90。
+        - PNG/BMP 及其他格式的无损模式仍禁用质量条。
+        """
+        if not getattr(self, "_jxl_loading", False):
+            self._sync_quality_memory()
+        webp_lossless = fmt == "webp" and mode == "lossless"
+        key = self._quality_context_key(fmt, mode)
+        if webp_lossless:
+            label = i18n.t("无损压缩强度 (-q)：")
+            tip = i18n.t("值越大压缩越充分、文件越小，但耗时更长；不影响无损画质。")
+        else:
+            label = i18n.t("质量 (--quality)：")
+            tip = ""
+        self.quality_label.setText(label)
+        for _qw in (self.quality_label, self.quality_slider, self.quality_spin):
+            _qw.setToolTip(tip)
+        val = self._quality_memory.get(key, 100 if webp_lossless else 90)
+        self.quality_slider.blockSignals(True)
+        self.quality_spin.blockSignals(True)
+        self.quality_slider.setValue(val)
+        self.quality_spin.setValue(val)
+        self.quality_slider.blockSignals(False)
+        self.quality_spin.blockSignals(False)
+        self._quality_context = key
+        return bool(caps.get("quality")) and (mode == "lossy" or webp_lossless)
+
     def _refresh_encoding_controls(self):
         """按「输出格式 × 编码模式」重建输出页编码控件的可用/禁用态。
 
@@ -9359,12 +9434,29 @@ class MainWindow(QMainWindow):
         self.effort_combo.setVisible(show_speed)
         is_target_size = fmt == "webp" and tmp_mode == "target_size"
         self.target_size_radio.setVisible(fmt == "webp")
-        # QLayout 不能 setVisible，逐个隐藏/显示子控件；全部子控件隐藏后该行
+        # QLayout 不能 setVisible，逐个切换子控件；全部子控件隐藏后该行
         # sizeHint 归零，不留空行间距，也不改变质量条原有布局结构。
-        for _qw in (self.quality_label, self.quality_slider, self.quality_spin):
-            _qw.setVisible(not is_target_size)
-        self.target_size_label.setVisible(is_target_size)
-        self.target_size_spin.setVisible(is_target_size)
+        # 冻结整窗绘制并「先隐藏、后显示」：否则切回有损/无损时，质量条先
+        # 出现而目标文件大小行尚未收起，中间一帧会出现两行并存（质量条下方
+        # 多出一空行）的闪烁。
+        updates_were_enabled = self.updatesEnabled()
+        self.setUpdatesEnabled(False)
+        try:
+            if is_target_size:
+                for _qw in (self.quality_label, self.quality_slider,
+                            self.quality_spin):
+                    _qw.setVisible(False)
+                self.target_size_label.setVisible(True)
+                self.target_size_spin.setVisible(True)
+            else:
+                self.target_size_label.setVisible(False)
+                self.target_size_spin.setVisible(False)
+                for _qw in (self.quality_label, self.quality_slider,
+                            self.quality_spin):
+                    _qw.setVisible(True)
+        finally:
+            if updates_were_enabled:
+                self.setUpdatesEnabled(True)
 
         mode = tmp_mode
         if mode not in caps["modes"]:
@@ -9398,8 +9490,8 @@ class MainWindow(QMainWindow):
         self.effort_combo.setEnabled(speed_on)
         self.effort_label.setEnabled(speed_on)
 
-        # 质量（目标文件大小模式下整行隐藏）
-        quality_on = bool(caps.get("quality")) and mode == "lossy"
+        # 质量 / WebP 无损压缩强度（目标文件大小模式下整行隐藏）
+        quality_on = self._refresh_quality_control(fmt, mode, caps)
         self.quality_slider.setEnabled(quality_on)
         self.quality_spin.setEnabled(quality_on)
         self.quality_label.setEnabled(quality_on)
@@ -9554,7 +9646,11 @@ class MainWindow(QMainWindow):
         if mode in ("lossy", "target_size"):
             distance, quality_arg, lossless_jpeg = None, quality, False
         elif mode == "lossless":
-            distance, quality_arg, lossless_jpeg = 0, None, False
+            # WebP 无损的质量条实际是「无损压缩强度 (-q)」，须传给 cwebp；
+            # 其余格式无损仍按 distance=0 / quality=None（JXL）或 100（回退）。
+            distance = 0
+            quality_arg = quality if _fmt_now == "webp" else None
+            lossless_jpeg = False
         else:  # lossless_jpeg
             distance, quality_arg, lossless_jpeg = None, None, True
 

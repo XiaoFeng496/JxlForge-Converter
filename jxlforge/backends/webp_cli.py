@@ -16,7 +16,7 @@ def find_tool(name):
     return tools.find_tool(name, windows_dirs=WINDOWS_DIRS)
 
 
-def build_args(input_path, output_path, quality=90, lossless=False,
+def build_args(input_path, output_path, quality=None, lossless=False,
                exact=True, method=None, metadata="all", preset=None,
                alpha_q=None, sharp_yuv=False, filter_strength=None,
                sharpness=None, target_size_kb=None):
@@ -25,16 +25,30 @@ def build_args(input_path, output_path, quality=90, lossless=False,
         # cwebp 要求 -preset 必须最先出现（帮助：-preset must come first）。
         args += ["-preset", str(preset)]
     args += [input_path, "-o", output_path]
+    # -size 以字节为单位；界面按 KB 输入。无损模式 cwebp 会忽略 -size。
+    size_kb = None
+    if not lossless and target_size_kb is not None:
+        try:
+            _size_kb = int(target_size_kb)
+        except (TypeError, ValueError):
+            _size_kb = 0
+        if _size_kb > 0:
+            size_kb = _size_kb
     if lossless:
-        # 与 cwebp -lossless -m 6 -q 100 -exact 等价（最高档无损，保留透明区 RGB）；
-        # 若用户显式指定 method 则以用户值为准。
+        # cwebp 无损下 -q 是「压缩强度」（0 最快、100 最大压缩率），不是画质；
+        # 默认 100（最大压缩），可由界面「无损压缩强度」条调节。
+        # -m 默认 6；-exact 默认开启，保留透明区不可见 RGB。
         m = 6 if method is None else int(method)
-        args += ["-lossless", "-m", str(m), "-q", "100"]
+        q = 100 if quality is None else max(0, min(100, int(round(float(quality)))))
+        args += ["-lossless", "-m", str(m), "-q", str(q)]
         if exact:
             args.append("-exact")
     else:
-        q = 90 if quality is None else max(0, min(100, int(round(float(quality)))))
-        args += ["-q", str(q)]
+        # 指定 -size 时 cwebp 会自行反复试压逼近目标大小，-q 此时是多余参数，
+        # 不输出以免让人误以为质量条仍然生效。
+        if size_kb is None:
+            q = 90 if quality is None else max(0, min(100, int(round(float(quality)))))
+            args += ["-q", str(q)]
         if method is not None:
             args += ["-m", str(int(method))]
     if alpha_q is not None:
@@ -45,14 +59,8 @@ def build_args(input_path, output_path, quality=90, lossless=False,
         args += ["-f", str(max(0, min(100, int(filter_strength))))]
     if sharpness is not None:
         args += ["-sharpness", str(max(0, min(7, int(sharpness))))]
-    if not lossless and target_size_kb is not None:
-        # -size 以字节为单位；界面按 KB 输入。无损模式 cwebp 会忽略 -size。
-        try:
-            size_kb = int(target_size_kb)
-        except (TypeError, ValueError):
-            size_kb = 0
-        if size_kb > 0:
-            args += ["-size", str(size_kb * 1024)]
+    if size_kb is not None:
+        args += ["-size", str(size_kb * 1024)]
     if metadata:
         args += ["-metadata", str(metadata)]
     return args

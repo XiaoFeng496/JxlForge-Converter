@@ -705,7 +705,8 @@ def _encode_prepared_png(png_path, out_path, target, opts, warnings=None):
                     sharp_yuv=bool(adv.get("sharp_yuv", False)),
                     filter_strength=adv.get("filter_strength"),
                     sharpness=adv.get("sharpness"),
-                    target_size_kb=adv.get("target_size_kb"))
+                    target_size_kb=adv.get("target_size_kb"),
+                    exact=bool(adv.get("exact", True)))
                 if ok:
                     # cwebp（Windows）无法写入 EXIF/XMP，编码后手工注入其 RIFF chunk。
                     _rewrite_webp_metadata(

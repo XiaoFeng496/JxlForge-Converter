@@ -562,5 +562,17 @@ try:
 finally:
     _mw._APP_THEME = _fit_saved_theme
 
+# --- Group 16: 「选项」区第 2 行起两列按 1:1 比例放置，右列不贴右边框 ---
+_opt = w.discard_if_larger_check.parentWidget()
+_opt_cols = _opt.layout().itemAt(1).layout()
+check("选项区两列按 1:1 比例分配且无末尾推边留白",
+      [_opt_cols.stretch(i) for i in range(_opt_cols.count())] == [1, 1]
+      and all(_opt_cols.itemAt(i).layout() is not None
+              for i in range(_opt_cols.count())))
+check("选项区各层 spacing 均为 6px（行距不被拉长）",
+      _opt.layout().spacing() == 6 and _opt_cols.spacing() == 6
+      and all(_opt_cols.itemAt(i).layout().spacing() == 6
+              for i in range(_opt_cols.count())))
+
 print("\n%d/%d checks passed" % (total - len(failures), total))
 print("ALL_OK" if not failures else "FAILED: " + ", ".join(failures))

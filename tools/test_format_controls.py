@@ -23,7 +23,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from PySide6.QtWidgets import QApplication, QGroupBox
+from PySide6.QtWidgets import QApplication, QGroupBox, QCheckBox
 from PySide6.QtCore import QCoreApplication, QSettings
 
 QSettings.setDefaultFormat(QSettings.IniFormat)
@@ -88,8 +88,8 @@ check("WebP -m 范围 0..6 默认 4",
       [w.effort_combo.itemText(i) for i in range(w.effort_combo.count())]
       == [str(i) for i in range(7)]
       and w.effort_combo.currentText() == "4")
-check("WebP 高级参数不再包含 method/metadata/target_size_kb，新增 sharpness",
-      list(w._adv_widgets.keys()) == ["preset", "alpha_q",
+check("WebP 高级参数不再包含 method/metadata/target_size_kb，新增 exact/sharpness",
+      list(w._adv_widgets.keys()) == ["preset", "alpha_q", "exact",
                                      "sharp_yuv", "filter_strength",
                                      "sharpness"])
 check("WebP 有损模式质量可用", w.quality_spin.isEnabled())
@@ -101,19 +101,36 @@ check("WebP 有损 advanced 携带 method=4",
 
 w.lossless_radio.setChecked(True)
 _pump()
-check("WebP 无损模式禁用质量", not w.quality_spin.isEnabled()
-      and not w.quality_label.isEnabled())
+check("WebP 无损质量条改为「无损压缩强度 (-q)」，默认 100 且可用",
+      w.quality_spin.isEnabled() and w.quality_label.isEnabled()
+      and w.quality_spin.value() == 100
+      and "无损压缩强度" in w.quality_label.text()
+      and "不影响无损画质" in w.quality_slider.toolTip())
 check("WebP 无损 -m 默认 6（最大压缩率）",
       w.effort_combo.currentText() == "6")
-check("WebP 无损预览包含 -lossless -m 6 -q 100",
-      "-lossless -m 6 -q 100" in w.cmd_edit.text())
-check("WebP 无损 advanced 携带 method=6",
-      w._collect_advanced("lossless").get("method") == 6)
+check("WebP 无损预览包含 -lossless -m 6 -q 100 -exact",
+      "-lossless -m 6 -q 100 -exact" in w.cmd_edit.text())
+check("WebP 无损 advanced 携带 method=6 与 exact=True",
+      w._collect_advanced("lossless").get("method") == 6
+      and w._collect_advanced("lossless").get("exact") is True)
+# 无损压缩强度可调：-q 随质量条变化，且与有损质量值互不干扰
+w.quality_spin.setValue(60)
+_pump()
+check("WebP 无损压缩强度 60 -> 预览 -q 60",
+      "-lossless -m 6 -q 60 -exact" in w.cmd_edit.text())
+w._adv_widgets["exact"][0].setChecked(False)
+_pump()
+check("WebP 无损取消 -exact -> 预览去掉 -exact 且 advanced 携带 exact=False",
+      "-exact" not in w.cmd_edit.text()
+      and w._collect_advanced("lossless").get("exact") is False)
+w._adv_widgets["exact"][0].setChecked(True)
+w.quality_spin.setValue(100)
+_pump()
 for _k in ("preset", "sharp_yuv", "filter_strength", "sharpness"):
     check("WebP 无损模式禁用仅损参数 %s" % _k,
           not w._adv_widgets[_k][0].isEnabled())
-for _k in ("alpha_q",):
-    check("WebP 无损模式保留通用参数 %s" % _k,
+for _k in ("alpha_q", "exact"):
+    check("WebP 无损模式保留通用/专属参数 %s" % _k,
           w._adv_widgets[_k][0].isEnabled())
 
 w.lossy_radio.setChecked(True)
@@ -150,6 +167,8 @@ check("WebP 目标文件大小模式：隐藏质量条、显示输入框且无�
 check("WebP 目标文件大小 128KB -> 预览 -size 131072 且 advanced 携带",
       "-size 131072" in w.cmd_edit.text()
       and w._collect_advanced("target_size").get("target_size_kb") == 128)
+check("WebP 目标文件大小模式预览不含多余的 -q",
+      "-q" not in w.cmd_edit.text().split())
 w.lossy_radio.setChecked(True)
 _pump()
 
@@ -495,6 +514,10 @@ check("cwebp build_args 支持 -sharpness 与 -size(KB→字节)",
           target_size_kb=128))
       and "-size 131072" in " ".join(webp_cli.build_args(
           "in.png", "out.webp", quality=80, target_size_kb=128)))
+check("cwebp 目标大小模式不带多余 -q，普通有损仍带 -q",
+      "-q" not in webp_cli.build_args(
+          "in.png", "out.webp", quality=80, target_size_kb=128)
+      and "-q" in webp_cli.build_args("in.png", "out.webp", quality=80))
 check("cwebp 无损 build_args 仍为 -m 6 -q 100 且忽略 -size",
       "-lossless -m 6 -q 100" in " ".join(webp_cli.build_args(
           "in.png", "out.webp", lossless=True, target_size_kb=128))
@@ -529,7 +552,7 @@ opts_w = pipeline._target_options(None, {
     "quality": 55, "lossless": False, "priority": "normal",
     "advanced": {"preset": "photo", "method": 5,
                  "alpha_q": 80, "sharp_yuv": True, "filter_strength": 40,
-                 "sharpness": 3, "target_size_kb": 128},
+                 "sharpness": 3, "target_size_kb": 128, "exact": False},
 })
 with mock.patch.object(webp_cli, "find_tool", return_value="cwebp"), \
         mock.patch.object(webp_cli, "encode",
@@ -541,8 +564,23 @@ check("pipeline → cwebp 收到 advanced 参数",
       res.ok and kw.get("preset") == "photo" and kw.get("method") == 5
       and kw.get("metadata") == "icc" and kw.get("alpha_q") == 80
       and kw.get("sharp_yuv") is True and kw.get("filter_strength") == 40
-      and kw.get("sharpness") == 3 and kw.get("target_size_kb") == 128,
+      and kw.get("sharpness") == 3 and kw.get("target_size_kb") == 128
+      and kw.get("exact") is False,
       repr(kw))
+opts_wl = pipeline._target_options(None, {
+    "quality": 60, "lossless": True, "priority": "normal",
+    "advanced": {"method": 6, "exact": True},
+})
+check("pipeline → cwebp 无损压缩强度与 -exact 透传",
+      opts_wl["quality"] == 60 and opts_wl["lossless"] is True
+      and opts_wl["advanced"].get("exact") is True)
+check("cwebp 无损 build_args 按 quality 生成 -q 且按 exact 决定 -exact",
+      "-lossless -m 6 -q 60 -exact" in " ".join(webp_cli.build_args(
+          "in.png", "out.webp", lossless=True, quality=60, exact=True))
+      and "-lossless -m 6 -q 60 -exact" not in " ".join(webp_cli.build_args(
+          "in.png", "out.webp", lossless=True, quality=60, exact=False))
+      and "-q 60" in " ".join(webp_cli.build_args(
+          "in.png", "out.webp", lossless=True, quality=60, exact=False)))
 
 opts_a = pipeline._target_options(None, {
     "quality": 60, "lossless": False, "avif_depth": 10, "priority": "normal",
@@ -596,6 +634,10 @@ while _avif_gb is not None and not isinstance(_avif_gb, QGroupBox):
     _avif_gb = _avif_gb.parentWidget()
 check("AVIF 位深位于「AVIF 编码」分组框内",
       _avif_gb is not None and _avif_gb.title() == "AVIF 编码")
+_webp_gbs = wv._adv_panels["webp"].findChildren(QGroupBox)
+check("WebP 高级参数合并为左侧单个「WebP 编码」框（含 -exact，已删「WebP 质量」框）",
+      [g.title() for g in _webp_gbs] == ["WebP 编码"]
+      and len(_webp_gbs[0].findChildren(QCheckBox)) == 6)
 
 _vis = {}
 for _n in ("JPEG XL (*.jxl)", "PNG (*.png)", "JPEG (*.jpg)",
@@ -637,6 +679,36 @@ _chk = getattr(wv2, "_convert_worker", None)
 check("WebP 目标文件大小模式转换不误判为 lossless_jpeg 且携带 target_size_kb",
       _chk is not None and not _chk.lossless_jpeg
       and _chk._target_opts().get("advanced", {}).get("target_size_kb") == 333)
+
+wv2.lossless_radio.setChecked(True)
+wv2.quality_spin.setValue(75)
+wv2._adv_widgets["exact"][0].setChecked(False)
+_pump()
+wv2._save_jxl_output()
+wv3 = fresh_window()
+check("WebP 无损压缩强度与 -exact 取消勾选持久化恢复",
+      wv3.format_combo.currentText() == "WebP (*.webp)"
+      and wv3._current_encode_mode() == "lossless"
+      and wv3.quality_spin.value() == 75
+      and "无损压缩强度" in wv3.quality_label.text()
+      and wv3.quality_spin.isEnabled()
+      and wv3._adv_widgets["exact"][0].isChecked() is False
+      and "-lossless -m 6 -q 75" in wv3.cmd_edit.text()
+      and "-exact" not in wv3.cmd_edit.text())
+wv3.input_files = [src_png]
+wv3._on_convert()
+_chk3 = getattr(wv3, "_convert_worker", None)
+check("WebP 无损转换把无损压缩强度传给 cwebp 并尊重 -exact 关闭",
+      _chk3 is not None and _chk3._target_opts().get("quality") == 75
+      and _chk3._target_opts().get("lossless") is True
+      and _chk3._target_opts().get("advanced", {}).get("exact") is False)
+
+# 回收测试启动的后台转换线程，避免解释器退出时线程池报 RuntimeError。
+for _win in (wv2, wv3):
+    _cw = getattr(_win, "_convert_worker", None)
+    if _cw is not None and _cw.isRunning():
+        _cw.request_stop()
+        _cw.wait(5000)
 
 print("\nTOTAL %d, FAIL %d" % (total, len(failures)))
 sys.exit(1 if failures else 0)
