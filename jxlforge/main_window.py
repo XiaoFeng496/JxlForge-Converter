@@ -3111,7 +3111,7 @@ _ADVANCED_SCHEMA_PNG = [
     {"key": "optimize", "label": "优化压缩 (optimize)",
      "kind": "switch", "default": False,
      "group": "PNG 压缩", "modes": ("lossless",),
-     "tip": "optimize：额外优化压缩编码（耗时增加，文件通常更小）。"},
+     "tip": "optimize：强制按 compress_level=9 编码，并额外启用 Average 行滤波参与逐行自适应筛选；多数图片输出与压缩等级 9 相同，少数图片可能不同（体积不保证更小），勾选后压缩等级置灰失效。"},
 ]
 
 # 输出格式 → 高级参数 schema。JXL 沿用原 _ADVANCED_SCHEMA（旧测试/持久化键兼容）。
@@ -4807,6 +4807,9 @@ class MainWindow(QMainWindow):
     def _on_any_adv_changed(self, *_):
         if getattr(self, "_jxl_loading", False) or getattr(self, "_adv_loading", False):
             return
+        if self._current_output_format() == "png":
+            # optimize 勾选会置灰/恢复「压缩等级」控件
+            self._refresh_encoding_controls()
         self._update_adv_summary()
         self._update_cmd_preview()
 
@@ -9386,7 +9389,7 @@ class MainWindow(QMainWindow):
         key = self._quality_context_key(fmt, mode)
         if webp_lossless:
             label = i18n.t("无损压缩强度 (-q)：")
-            tip = i18n.t("值越大压缩越充分、文件越小，但耗时更长；不影响无损画质。")
+            tip = i18n.t("值越大压缩越充分、文件越小，但耗时更长；不影响无损画质。默认 75（与 cwebp 默认一致）。")
         else:
             label = i18n.t("质量 (--quality)：")
             tip = ""
@@ -9486,9 +9489,18 @@ class MainWindow(QMainWindow):
         fmt = self._current_output_format()
         has_speed = self._refresh_speed_control()
         spec_modes = (_SPEED_SPECS.get(fmt) or {}).get("modes", ())
-        speed_on = bool(has_speed and caps.get("speed") and mode in spec_modes)
+        # PNG 勾选 optimize 会强制 compress_level=9，压缩等级控件随之置灰。
+        png_optimize_on = (fmt == "png"
+                           and "optimize" in self._adv_widgets
+                           and self._adv_widgets["optimize"][0].isChecked())
+        speed_on = bool(has_speed and caps.get("speed") and mode in spec_modes
+                        and not png_optimize_on)
         self.effort_combo.setEnabled(speed_on)
         self.effort_label.setEnabled(speed_on)
+        speed_tip = (i18n.t("已启用 optimize：强制按 compress_level=9 编码，压缩等级设置不再生效。")
+                     if png_optimize_on else "")
+        self.effort_label.setToolTip(speed_tip)
+        self.effort_combo.setToolTip(speed_tip)
 
         # 质量 / WebP 无损压缩强度（目标文件大小模式下整行隐藏）
         quality_on = self._refresh_quality_control(fmt, mode, caps)

@@ -105,7 +105,8 @@ check("WebP 无损质量条改为「无损压缩强度 (-q)」，默认 75 且�
       w.quality_spin.isEnabled() and w.quality_label.isEnabled()
       and w.quality_spin.value() == 75
       and "无损压缩强度" in w.quality_label.text()
-      and "不影响无损画质" in w.quality_slider.toolTip())
+      and "不影响无损画质" in w.quality_slider.toolTip()
+      and "默认 75" in w.quality_slider.toolTip())
 check("WebP 无损 -m 默认 6",
       w.effort_combo.currentText() == "6")
 check("WebP 无损预览包含 -lossless -m 6 -q 75 -exact",
@@ -288,15 +289,31 @@ check("PNG 禁用质量", not w.quality_spin.isEnabled())
 check("PNG 高级参数仅保留 optimize",
       list(w._format_adv_widgets["png"].keys()) == ["optimize"]
       and w.reset_adv_button.isEnabled())
+_c, _v, _ = w._adv_widgets["optimize"]
+check("PNG optimize tooltip 说明强制等级 9 / Average 滤波 / 置灰",
+      "compress_level=9" in _c.toolTip()
+      and "Average" in _c.toolTip()
+      and "不保证更小" in _c.toolTip()
+      and "置灰" in _c.toolTip())
+check("PNG 未启用 optimize 时压缩等级可用",
+      w.effort_combo.isEnabled() and w.effort_label.isEnabled()
+      and not w.effort_combo.toolTip())
 w.effort_combo.setCurrentText("9")
 _pump()
 check("PNG advanced 携带 compress_level=9",
       w._collect_advanced("lossless").get("compress_level") == 9)
-_c, _v, _ = w._adv_widgets["optimize"]
 _c.setChecked(True)
 _pump()
-check("PNG advanced 携带 optimize=True",
-      w._collect_advanced("lossless").get("optimize") is True)
+check("PNG advanced 携带 optimize=True 且压缩等级置灰",
+      w._collect_advanced("lossless").get("optimize") is True
+      and not w.effort_combo.isEnabled()
+      and not w.effort_label.isEnabled()
+      and "compress_level=9" in w.effort_combo.toolTip())
+_c.setChecked(False)
+_pump()
+check("PNG 取消 optimize 后压缩等级恢复可用且提示清空",
+      w.effort_combo.isEnabled() and w.effort_label.isEnabled()
+      and not w.effort_combo.toolTip())
 
 w.format_combo.setCurrentText("BMP (*.bmp)")
 _pump()
@@ -422,9 +439,10 @@ w2.lossy_radio.setChecked(True)
 _pump()
 w2.format_combo.setCurrentText("PNG (*.png)")
 _pump()
-check("持久化：PNG compress_level 恢复为 9 且 optimize 勾选",
+check("持久化：PNG compress_level 恢复为 9 且 optimize 勾选（等级置灰）",
       w2.effort_combo.currentText() == "9"
-      and w2._adv_widgets["optimize"][0].isChecked())
+      and w2._adv_widgets["optimize"][0].isChecked()
+      and not w2.effort_combo.isEnabled())
 w2.format_combo.setCurrentText("JPEG XL (*.jxl)")
 _pump()
 check("持久化：JXL effort 恢复为 8", w2.effort_combo.currentText() == "8")
