@@ -7,7 +7,7 @@
   * 模式单选 / 速度质量控件 / 质量 / 高级参数按格式×模式启用禁用；
   * PNG/BMP 固定无损且无外部编码命令；JPG 仅有损；WebP/AVIF 支持有损+无损；
   * 速度/质量控件：JXL --effort / WebP -m / AVIF -s / PNG compress_level；
-  * WebP 无损默认 -m 6 -q 100（最大压缩率），新增 -sharpness / -size；
+  * WebP 无损默认 -m 6 -q 75（与 cwebp 裸默认一致），新增 -sharpness / -size；
   * JPG 新增 --xyb / --std_quant / --noadaptive_quantization / --fixed_code；
   * AVIF 位深位于高级参数面板内；AVIF 无损模式显示不建议提示；
   * 各格式独立高级参数面板随格式切换，切换格式记忆各自的编码模式；
@@ -101,15 +101,15 @@ check("WebP 有损 advanced 携带 method=4",
 
 w.lossless_radio.setChecked(True)
 _pump()
-check("WebP 无损质量条改为「无损压缩强度 (-q)」，默认 100 且可用",
+check("WebP 无损质量条改为「无损压缩强度 (-q)」，默认 75 且可用",
       w.quality_spin.isEnabled() and w.quality_label.isEnabled()
-      and w.quality_spin.value() == 100
+      and w.quality_spin.value() == 75
       and "无损压缩强度" in w.quality_label.text()
       and "不影响无损画质" in w.quality_slider.toolTip())
-check("WebP 无损 -m 默认 6（最大压缩率）",
+check("WebP 无损 -m 默认 6",
       w.effort_combo.currentText() == "6")
-check("WebP 无损预览包含 -lossless -m 6 -q 100 -exact",
-      "-lossless -m 6 -q 100 -exact" in w.cmd_edit.text())
+check("WebP 无损预览包含 -lossless -m 6 -q 75 -exact",
+      "-lossless -m 6 -q 75 -exact" in w.cmd_edit.text())
 check("WebP 无损 advanced 携带 method=6 与 exact=True",
       w._collect_advanced("lossless").get("method") == 6
       and w._collect_advanced("lossless").get("exact") is True)
@@ -124,7 +124,7 @@ check("WebP 无损取消 -exact -> 预览去掉 -exact 且 advanced 携带 exact
       "-exact" not in w.cmd_edit.text()
       and w._collect_advanced("lossless").get("exact") is False)
 w._adv_widgets["exact"][0].setChecked(True)
-w.quality_spin.setValue(100)
+w.quality_spin.setValue(75)
 _pump()
 for _k in ("preset", "sharp_yuv", "filter_strength", "sharpness"):
     check("WebP 无损模式禁用仅损参数 %s" % _k,
@@ -144,8 +144,8 @@ _pump()
 check("WebP 无损再次进入仍默认 6", w.effort_combo.currentText() == "6")
 w.effort_combo.setCurrentText("5")
 _pump()
-check("WebP 无损可改 -m=5（仍保留 -q 100）",
-      "-lossless -m 5 -q 100" in w.cmd_edit.text())
+check("WebP 无损可改 -m=5（仍保留 -q 75）",
+      "-lossless -m 5 -q 75" in w.cmd_edit.text())
 w.lossy_radio.setChecked(True)
 _pump()
 
@@ -518,8 +518,8 @@ check("cwebp 目标大小模式不带多余 -q，普通有损仍带 -q",
       "-q" not in webp_cli.build_args(
           "in.png", "out.webp", quality=80, target_size_kb=128)
       and "-q" in webp_cli.build_args("in.png", "out.webp", quality=80))
-check("cwebp 无损 build_args 仍为 -m 6 -q 100 且忽略 -size",
-      "-lossless -m 6 -q 100" in " ".join(webp_cli.build_args(
+check("cwebp 无损 build_args 仍为 -m 6 -q 75 且忽略 -size",
+      "-lossless -m 6 -q 75" in " ".join(webp_cli.build_args(
           "in.png", "out.webp", lossless=True, target_size_kb=128))
       and "-size" not in " ".join(webp_cli.build_args(
           "in.png", "out.webp", lossless=True, target_size_kb=128)))
@@ -681,7 +681,7 @@ check("WebP 目标文件大小模式转换不误判为 lossless_jpeg 且携带 t
       and _chk._target_opts().get("advanced", {}).get("target_size_kb") == 333)
 
 wv2.lossless_radio.setChecked(True)
-wv2.quality_spin.setValue(75)
+wv2.quality_spin.setValue(60)
 wv2._adv_widgets["exact"][0].setChecked(False)
 _pump()
 wv2._save_jxl_output()
@@ -689,17 +689,17 @@ wv3 = fresh_window()
 check("WebP 无损压缩强度与 -exact 取消勾选持久化恢复",
       wv3.format_combo.currentText() == "WebP (*.webp)"
       and wv3._current_encode_mode() == "lossless"
-      and wv3.quality_spin.value() == 75
+      and wv3.quality_spin.value() == 60
       and "无损压缩强度" in wv3.quality_label.text()
       and wv3.quality_spin.isEnabled()
       and wv3._adv_widgets["exact"][0].isChecked() is False
-      and "-lossless -m 6 -q 75" in wv3.cmd_edit.text()
+      and "-lossless -m 6 -q 60" in wv3.cmd_edit.text()
       and "-exact" not in wv3.cmd_edit.text())
 wv3.input_files = [src_png]
 wv3._on_convert()
 _chk3 = getattr(wv3, "_convert_worker", None)
 check("WebP 无损转换把无损压缩强度传给 cwebp 并尊重 -exact 关闭",
-      _chk3 is not None and _chk3._target_opts().get("quality") == 75
+      _chk3 is not None and _chk3._target_opts().get("quality") == 60
       and _chk3._target_opts().get("lossless") is True
       and _chk3._target_opts().get("advanced", {}).get("exact") is False)
 

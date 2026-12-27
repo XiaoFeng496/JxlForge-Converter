@@ -3151,7 +3151,7 @@ _FORMAT_CAPS = {
 #   JXL -> --effort（1..9，解锁后 1..10）；WebP -> -m（0..6）；
 #   AVIF -> -s（0..10）；PNG -> compress_level（0..9）；
 #   JPG/BMP 无此参数（控件置灰）。
-# WebP 的默认可选值按编码模式区分：无损默认 -m 6（配合 -q 100 才是最大压缩率）。
+# WebP 的默认可选值按编码模式区分：无损默认 -m 6（-q 默认 75，与 cwebp 裸默认一致）。
 _SPEED_SPECS = {
     "jxl": {"label": "速度/质量权衡 (--effort)：", "min": 1, "max": 9,
             "effort_max": 10, "default": 7,
@@ -3351,8 +3351,8 @@ class MainWindow(QMainWindow):
         self._speed_memory = _default_speed_memory()
         self._speed_context = None
         # 质量条取值记忆：默认上下文（各格式有损）90，WebP 无损「无损压缩强度」
-        # 独立为 100（cwebp -q 100 = 最大压缩率，保持既有默认行为）。
-        self._quality_memory = {"default": 90, "webp_lossless": 100}
+        # 独立为 75（与 cwebp -q 裸默认值一致）。
+        self._quality_memory = {"default": 90, "webp_lossless": 75}
         self._quality_context = None
         # Output-location / filename persistence state.
         self._folder_history = []      # historical custom output folders (most recent first)
@@ -6293,7 +6293,7 @@ class MainWindow(QMainWindow):
         self._sync_quality_memory()
         settings.setValue("quality", self._quality_memory.get("default", 90))
         settings.setValue("webp_lossless_quality",
-                          self._quality_memory.get("webp_lossless", 100))
+                          self._quality_memory.get("webp_lossless", 75))
         settings.setValue("target_size_kb", self.target_size_spin.value())
         # 各格式「速度/质量权衡」取值：JXL 沿用旧键 effort，其余按格式/模式独立存。
         self._sync_speed_memory()
@@ -6375,16 +6375,16 @@ class MainWindow(QMainWindow):
         settings = QSettings()
         settings.beginGroup("jxl_output")
         mode = settings.value("mode", "lossy")
-        # 质量条按上下文独立恢复：默认 90、WebP 无损压缩强度默认 100。
+        # 质量条按上下文独立恢复：默认 90、WebP 无损压缩强度默认 75。
         try:
             self._quality_memory["default"] = int(settings.value("quality", 90))
         except (TypeError, ValueError):
             self._quality_memory["default"] = 90
         try:
             self._quality_memory["webp_lossless"] = int(
-                settings.value("webp_lossless_quality", 100))
+                settings.value("webp_lossless_quality", 75))
         except (TypeError, ValueError):
-            self._quality_memory["webp_lossless"] = 100
+            self._quality_memory["webp_lossless"] = 75
         # 先恢复各格式「速度/质量权衡」取值，恢复模式/格式时控件即可取到。
         self._load_speed_memory(settings)
         if mode == "target_size":
@@ -9312,7 +9312,7 @@ class MainWindow(QMainWindow):
         """按输出格式 × 编码模式切换「速度/质量权衡」的标签/范围/取值。
 
         - JXL: 速度/质量权衡 (--effort) 1..9（解锁后 1..10），默认 7；
-        - WebP: 压缩方法 (-m) 0..6，有损默认 4、无损默认 6（+ -q 100 = 最大压缩）；
+        - WebP: 压缩方法 (-m) 0..6，有损默认 4、无损默认 6（+ -q 75 = cwebp 默认值）；
         - AVIF: 编码速度 (-s) 0..10，默认 6；
         - PNG: 压缩等级 (compress_level) 0..9，默认 6；
         - JPG/BMP: 无此参数，标签显示通用名并返回 False（由调用方置灰）。
@@ -9376,7 +9376,7 @@ class MainWindow(QMainWindow):
         """按格式 × 模式切换质量条的标签/tooltip/取值，返回是否启用。
 
         - WebP 无损：标签「无损压缩强度 (-q)」，tooltip 说明值越大压缩越充分、
-          文件越小但耗时更长、不影响无损画质；数值默认 100、独立记忆。
+          文件越小但耗时更长、不影响无损画质；数值默认 75、独立记忆。
         - 其余有损模式：标签「质量 (--quality)」，沿用原有取值与默认 90。
         - PNG/BMP 及其他格式的无损模式仍禁用质量条。
         """
@@ -9393,7 +9393,7 @@ class MainWindow(QMainWindow):
         self.quality_label.setText(label)
         for _qw in (self.quality_label, self.quality_slider, self.quality_spin):
             _qw.setToolTip(tip)
-        val = self._quality_memory.get(key, 100 if webp_lossless else 90)
+        val = self._quality_memory.get(key, 75 if webp_lossless else 90)
         self.quality_slider.blockSignals(True)
         self.quality_spin.blockSignals(True)
         self.quality_slider.setValue(val)

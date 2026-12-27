@@ -960,12 +960,47 @@ class CustomComboBox(QToolButton):
             return
         super().mouseReleaseEvent(event)
 
+    def _keyboard_search(self, text):
+        """按键盘输入搜索选项——复刻原生 ``QComboBox`` 的键盘首字母/前缀搜索。
+
+        原生 ``QComboBox::keyPressEvent`` 对可打印字符调
+        ``QComboBoxPrivate::keyboardSearchString()``：把内部视图当前索引对齐到
+        组合框当前项 → 调 ``QAbstractItemView::keyboardSearch()`` → 行号变化才
+        ``setCurrentIndex`` + ``activated``。匹配规则全部来自视图/模型：
+
+        * ``QApplication.keyboardInputInterval()``（默认 400ms）内累积前缀；
+        * 忽略大小写、按前缀匹配（模型默认 ``MatchStartsWith | MatchWrap``）；
+        * 新搜索 / 同键连按跳过当前项，末尾环绕回第 0 项；
+        * 无匹配时保持当前项不动，也不发信号。
+
+        这里直接复用 ``self._list.keyboardSearch()``：列表的模型就是
+        ``self._model``，与原生走同一段视图代码，语义不会随 Qt 版本漂移；
+        自己重写一套匹配循环迟早会和原生不一致。
+        """
+        count = self.count()
+        if count == 0:
+            return False
+        if 0 <= self._index < count:
+            self._list.setCurrentIndex(self._model.index(self._index, 0))
+        before = self._list.currentIndex().row()
+        self._list.keyboardSearch(text)
+        after_index = self._list.currentIndex()
+        # 与原生一致：只在列表当前行真的变化时提交；越界防御模型不同步
+        if (after_index.isValid() and after_index.row() != before
+                and 0 <= after_index.row() < count):
+            self.setCurrentIndex(after_index.row())
+            self.activated.emit(after_index.row())
+        return True
+
     def keyPressEvent(self, event):
         """闭合状态下也支持上下键切换，与原生一致。
 
         另外补齐原生 ``QComboBox`` 的**展开键**：Space / Enter / F4 / Alt+↓
         （``QComboBox::keyPressEvent`` 里就有这几个）。弃用 ``QMenu`` 之后不会
         再有菜单自动接管这些键，必须自己接，否则键盘打不开下拉。
+
+        可打印字符走 :meth:`_keyboard_search`（按 W 跳到 WebP、按 A 跳到 AVIF
+        这类首字母/前缀查找），原生与 Fusion 的 ``QComboBox`` 都有这个能力。
         """
         key = event.key()
         if key in _OPEN_KEYS:
@@ -985,6 +1020,14 @@ class CustomComboBox(QToolButton):
                 self.setCurrentIndex(row)
             event.accept()
             return
+        if not self._popup.isVisible():
+            text = event.text()
+            # PySide6 的 QKeyEvent.text() 返回 Python str（不是 QString），判可打印
+            # 用 str.isprintable()，语义与 Qt 的 QChar::isPrint 对齐（空格也算）。
+            if text and text[0].isprintable():
+                self._keyboard_search(text)
+                event.accept()
+                return
         super().keyPressEvent(event)
 
     # -------------------------------------------------------------- 内部

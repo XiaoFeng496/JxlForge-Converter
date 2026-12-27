@@ -36,10 +36,10 @@ def build_args(input_path, output_path, quality=None, lossless=False,
             size_kb = _size_kb
     if lossless:
         # cwebp 无损下 -q 是「压缩强度」（0 最快、100 最大压缩率），不是画质；
-        # 默认 100（最大压缩），可由界面「无损压缩强度」条调节。
+        # 默认 75（与 cwebp 裸默认一致），可由界面「无损压缩强度」条调节。
         # -m 默认 6；-exact 默认开启，保留透明区不可见 RGB。
         m = 6 if method is None else int(method)
-        q = 100 if quality is None else max(0, min(100, int(round(float(quality)))))
+        q = 75 if quality is None else max(0, min(100, int(round(float(quality)))))
         args += ["-lossless", "-m", str(m), "-q", str(q)]
         if exact:
             args.append("-exact")

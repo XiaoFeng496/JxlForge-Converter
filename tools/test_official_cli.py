@@ -109,9 +109,9 @@ check("cwebp 有损 args",
       and a[a.index("-q") + 1] == "70" and "-lossless" not in a
       and a[a.index("-metadata") + 1] == "all", a)
 a = webp_cli.build_args("in.png", "out.webp", lossless=True)
-check("cwebp 无损最高档参数完整",
-      all(x in a for x in ("-lossless", "-m", "6", "-q", "100", "-exact"))
-      and a[a.index("-m") + 1] == "6" and a[a.index("-q") + 1] == "100", a)
+check("cwebp 无损默认参数完整（-q 75）",
+      all(x in a for x in ("-lossless", "-m", "6", "-q", "75", "-exact"))
+      and a[a.index("-m") + 1] == "6" and a[a.index("-q") + 1] == "75", a)
 a = webp_cli.build_args("in.png", "out.webp", quality=60, method=4, metadata=None)
 check("cwebp 有损可调 method，metadata 可关",
       a[a.index("-m") + 1] == "4" and "-metadata" not in a, a)
@@ -150,7 +150,7 @@ check("cwebp 支持 -sharpness 与 -size(KB→字节)",
 a = webp_cli.build_args("in.png", "out.webp", lossless=True, target_size_kb=128)
 check("cwebp 无损忽略 -size（cwebp 无损不支持目标大小）",
       "-size" not in a and a[a.index("-m") + 1] == "6"
-      and a[a.index("-q") + 1] == "100", a)
+      and a[a.index("-q") + 1] == "75", a)
 
 # encode/decode 打桩 run_command 检查 tag 与 argv 替换
 _runs = []
@@ -242,7 +242,7 @@ try:
     out_webp = os.path.join(TMP, "o.webp")
     r = pipeline.encode_source(src_png, out_webp, [],
                                target_opts={"quality": 70, "lossless": True})
-    check("PNG→WebP 无损：参数为 -lossless -m 6 -q 100 -exact，tag=[WebP, lossless]",
+    check("PNG→WebP 无损：参数为 -lossless -m 6 -exact，tag=[WebP, lossless]",
           r.ok and r.path_taken == "pillow_to_webp" and r.tag == "[WebP, lossless]"
           and all(x in _runs[-1] for x in ("-lossless", "-m", "6", "-exact")), r)
 
