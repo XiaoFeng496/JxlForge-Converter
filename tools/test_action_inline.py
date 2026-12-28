@@ -27,6 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QApplication, QGridLayout, QSlider, QSpinBox, QDoubleSpinBox, QLineEdit,
+    QCheckBox,
 )
 
 app = QApplication.instance() or QApplication(sys.argv)
@@ -77,6 +78,7 @@ w = widget_at(0)
 check("调整大小行有 width spin", "width" in w._param_widgets)
 check("调整大小行有 height spin", "height" in w._param_widgets)
 check("调整大小行有 algorithm combo", "algorithm" in w._param_widgets)
+check("调整大小行有 scale_mode combo", "scale_mode" in w._param_widgets)
 # 折叠/按钮（2026-08-28 新增）
 check("每个动作项有折叠按钮", hasattr(w, "collapse_btn"))
 # ⚠️ offscreen 下窗口未 show，全局 isVisible() 恒 False；改用 isVisibleTo(parent)
@@ -127,23 +129,28 @@ def _slider_in(row_widget):
     return None
 
 
-# 三个参数各占一行
-check("3 个参数占 3 行", grid.rowCount() == 3)
+# 五个参数行（宽/高/保持比例跨列/扩大缩小/算法）
+check("5 个参数占 5 行（含保持比例与扩大/缩小）", grid.rowCount() == 5)
 labels = [grid.itemAtPosition(r, 0).widget().text()
-          for r in range(grid.rowCount())]
-check("3 行 label 顺序正确：宽/高/算法",
-      labels == ["宽", "高", "算法"])
+          for r in range(grid.rowCount())
+          if not isinstance(grid.itemAtPosition(r, 0).widget(), QCheckBox)]
+check("label 顺序正确：宽/高/扩大缩小/算法",
+      labels == ["宽", "高", "扩大/缩小", "算法"])
+check("保持比例跨两列（col0 即复选框）",
+      isinstance(grid.itemAtPosition(2, 0).widget(), QCheckBox))
 # 数值参数行：像素类参数（宽/高）无拖拽条，col1 是 HBox(数字框+spacer)，
 # 数字框靠左自然宽；下拉参数行：col1 直接是 NoFlickerComboBox
-w0, w1, w2 = (_row_ctrl(r) for r in range(3))
+w0, w1, w3, w4 = (_row_ctrl(r) for r in (0, 1, 3, 4))
 check("宽 行 col1 含 QSpinBox 且无拖拽条（像素参数不加滑块）",
       isinstance(_spin_in(w0), QSpinBox) and _slider_in(w0) is None)
 check("高 行 col1 含 QSpinBox 且无拖拽条（像素参数不加滑块）",
       isinstance(_spin_in(w1), QSpinBox) and _slider_in(w1) is None)
 # NoFlickerComboBox 现为可切换代理（QWidget 子类），不再是 QComboBox，
 # 按类名/基类判型都会漏；用代理类本身判型，兼容原生与自绘两种实现。
+check("扩大/缩小 行 col1 直接是下拉框(NoFlickerComboBox)",
+      isinstance(w3, mw.NoFlickerComboBox))
 check("算法 行 col1 直接是下拉框(NoFlickerComboBox)",
-      isinstance(w2, mw.NoFlickerComboBox))
+      isinstance(w4, mw.NoFlickerComboBox))
 
 # 改宽 → 写回 dict
 w._param_widgets["width"].setValue(1024)

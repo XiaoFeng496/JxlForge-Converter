@@ -84,7 +84,8 @@ ACTIONS_SCHEMA_VERSION = 2
 # Sensible defaults per action type (also used by the param widget builder).
 # 键是英文稳定 ID（与 ACTION_IDS 一致），不是显示名。
 DEFAULT_PARAMS = {
-    "resize": {"width": 0, "height": 0, "algorithm": "LANCZOS"},
+    "resize": {"width": 0, "height": 0, "algorithm": "LANCZOS",
+               "keep_aspect": True, "scale_mode": "any"},
     "rotate": {"angle": 90, "expand": True},
     "watermark": {
         "text": "Sample", "font_size": 32, "opacity": 128,
@@ -140,6 +141,59 @@ RESIZE_ALGORITHMS = [
     ("HAMMING", "汉明"),
     ("NEAREST", "最近邻"),
 ]
+
+# 「调整大小」的扩大/缩小限制。内部值是稳定 ID，中文标签面向用户并经 i18n.t 翻译；
+# 缺省 "any" 与老配置（无 scale_mode 键）行为一致。
+RESIZE_SCALE_MODES = [
+    ("any", "不限"),
+    ("shrink_only", "仅缩小"),
+    ("enlarge_only", "仅放大"),
+]
+
+
+def resolve_resize_target(iw, ih, p):
+    """按 resize 动作参数算出最终目标尺寸 ``(tw, th)``；``iw/ih`` 为原图尺寸。
+
+    供 8bit Pillow 链与 16bit ImageDoc 链共用，保证两路语义完全一致：
+
+    * 宽高均 <= 0 → 原样返回；只给一边 → 按原比例推算另一边；
+    * ``keep_aspect=True``（默认）→ 在 tw×th 框内 contain，保持原比例；
+      ``keep_aspect=False`` → 宽高都给时直接采用输入值，允许压扁/拉伸；
+    * ``scale_mode``：``any`` 不限 / ``shrink_only`` 输出每边不得大于原图 /
+      ``enlarge_only`` 输出每边不得小于原图。保持比例时按统一倍率夹到 1.0，
+      不保持比例时逐轴夹到原图边界。
+    """
+    tw = int(p.get("width", 0) or 0)
+    th = int(p.get("height", 0) or 0)
+    keep_aspect = bool(p.get("keep_aspect", True))
+    mode = p.get("scale_mode", "any") or "any"
+    if tw <= 0 and th <= 0:
+        return iw, ih
+    if tw <= 0:
+        tw = max(1, int(round(iw * (th / ih))))
+    elif th <= 0:
+        th = max(1, int(round(ih * (tw / iw))))
+    elif not keep_aspect:
+        # 不保持比例：直接采用用户输入的宽高，允许压扁/拉伸。
+        pass
+    else:
+        # Contain within tw x th, keep aspect ratio.
+        ratio = min(tw / iw, th / ih)
+        tw, th = max(1, int(round(iw * ratio))), max(1, int(round(ih * ratio)))
+
+    if mode == "shrink_only" and (tw > iw or th > ih):
+        if keep_aspect:
+            ratio = min(1.0, tw / iw, th / ih)
+            tw, th = max(1, int(round(iw * ratio))), max(1, int(round(ih * ratio)))
+        else:
+            tw, th = min(tw, iw), min(th, ih)
+    elif mode == "enlarge_only" and (tw < iw or th < ih):
+        if keep_aspect:
+            ratio = max(1.0, min(tw / iw, th / ih))
+            tw, th = max(1, int(round(iw * ratio))), max(1, int(round(ih * ratio)))
+        else:
+            tw, th = max(tw, iw), max(th, ih)
+    return tw, th
 
 
 def _resolve_resample(name):
@@ -419,21 +473,8 @@ def apply_actions(image, actions):
 
 
 def _resize(img, p):
-    tw = int(p.get("width", 0) or 0)
-    th = int(p.get("height", 0) or 0)
     iw, ih = img.size
-    if tw <= 0 and th <= 0:
-        return img
-    if tw <= 0:
-        # Only height given: derive width from the aspect ratio.
-        tw = max(1, int(round(iw * (th / ih))))
-    elif th <= 0:
-        # Only width given: derive height from the aspect ratio.
-        th = max(1, int(round(ih * (tw / iw))))
-    else:
-        # Contain within tw x th, keep aspect ratio.
-        ratio = min(tw / iw, th / ih)
-        tw, th = max(1, int(round(iw * ratio))), max(1, int(round(ih * ratio)))
+    tw, th = resolve_resize_target(iw, ih, p)
     return img.resize((tw, th), _resolve_resample(p.get("algorithm")))
 
 

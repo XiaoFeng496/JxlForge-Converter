@@ -80,6 +80,7 @@ from PySide6.QtGui import (
     QColor,
     QPalette,
     QFontMetrics,
+    QValidator,
     QGuiApplication,
     QIcon,
     QImage,
@@ -1719,6 +1720,29 @@ class PreviewDialog(QDialog):
             self.scroll.zoom_to_actual()
 
 
+class _AutoSizeSpinBox(QSpinBox):
+    """0 显示为空白、让 QLineEdit 的「自动」占位虚字透出的整数参数框。
+
+    - 覆盖 textFromValue：0 → ""，让内部 lineEdit 的占位虚字显现
+      （QSpinBox.setSpecialValueText("") 会被 Qt 视为「未设置」，0 仍显示 "0"）。
+    - 覆盖 validate：空串视为合法，否则 QSpinBox 的 interpretText() 会把删空的
+      文本回滚成旧数值，表现为「输入数字后删不掉」。
+    - 覆盖 valueFromText：空串 → 0（自动）。
+    仍继承 QSpinBox，setValue/value/sizeHint 及既有布局约定全部不变。
+    """
+
+    def textFromValue(self, value):
+        return "" if value == 0 else str(value)
+
+    def valueFromText(self, text):
+        return 0 if not str(text).strip() else super().valueFromText(text)
+
+    def validate(self, text, pos):
+        if not str(text).strip():
+            return QValidator.State.Acceptable, text, pos
+        return super().validate(text, pos)
+
+
 class ActionItemWidget(QWidget):
     """动作列表项的 widget：折叠按钮 + 勾选框 + 摘要 + inline 参数 + 紧凑按钮。
 
@@ -1891,6 +1915,9 @@ class ActionItemWidget(QWidget):
             # 靠左 + 垂直居中：控件列虽被拉宽（供拖拽条撑满），下拉框仍贴左显示、
             # 右侧留白，宽度由末尾 cap 限制，做到「不顶满、自适应」。
             grid.addWidget(widget, row, 1, Qt.AlignLeft | Qt.AlignVCenter)
+        elif isinstance(widget, QCheckBox):
+            # 参数行内的布尔选项（如「保持比例」）：贴左，不随控件列拉伸。
+            grid.addWidget(widget, row, 1, Qt.AlignLeft | Qt.AlignVCenter)
         else:
             grid.addWidget(widget, row, 1)
 
@@ -1970,20 +1997,43 @@ class ActionItemWidget(QWidget):
         widgets = {}
         self._param_sliders = {}
         if atype == "resize":
-            w = QSpinBox()
+            w = _AutoSizeSpinBox()
             w.setRange(0, 100000)
             w.setValue(int(p.get("width", 0) or 0))
-            w.setSpecialValueText(i18n.t("自动(按比例)"))
+            # 0 值显示为空串，让内部 lineEdit 的灰色占位字「自动」透出（虚字）；
+            # 手动键入数值后占位字自动消失。保留 QSpinBox 子类，兼容既有数值测试与
+            # _add_param 的等宽布局约定。
+            w.lineEdit().setPlaceholderText(i18n.t("自动"))
             w.valueChanged.connect(lambda v, k="width": self._emit(k, v))
             self._add_param(layout, i18n.t("宽"), w, no_slider=True)
             widgets["width"] = w
-            h = QSpinBox()
+            h = _AutoSizeSpinBox()
             h.setRange(0, 100000)
             h.setValue(int(p.get("height", 0) or 0))
-            h.setSpecialValueText(i18n.t("自动(按比例)"))
+            h.lineEdit().setPlaceholderText(i18n.t("自动"))
             h.valueChanged.connect(lambda v, k="height": self._emit(k, v))
             self._add_param(layout, i18n.t("高"), h, no_slider=True)
             widgets["height"] = h
+            keep = QCheckBox(i18n.t("保持比例"))
+            keep.setChecked(bool(p.get("keep_aspect", True)))
+            keep.toggled.connect(lambda v, k="keep_aspect": self._emit(k, v))
+            layout.addWidget(keep, self._next_param_row, 0, 1, 2,
+                             Qt.AlignLeft | Qt.AlignVCenter)
+            self._next_param_row += 1
+            widgets["keep_aspect"] = keep
+            mode = NoFlickerComboBox()
+            for key, lab in processor.RESIZE_SCALE_MODES:
+                mode.addItem(i18n.t(lab), userData=key)
+            cur_mode = p.get("scale_mode", "any") or "any"
+            midx = next((i for i, (k, _) in enumerate(processor.RESIZE_SCALE_MODES)
+                         if k == cur_mode), 0)
+            mode.setCurrentIndex(midx)
+            mode.currentIndexChanged.connect(
+                lambda i, c=mode: self._emit("scale_mode", c.itemData(i)))
+            mode.setToolTip(i18n.t(
+                "缩放限制：不限 / 仅缩小（输出不超过原图）/ 仅放大（输出不小于原图）。"))
+            self._add_param(layout, i18n.t("扩大/缩小"), mode)
+            widgets["scale_mode"] = mode
             algo = NoFlickerComboBox()
             for key, lab in processor.RESIZE_ALGORITHMS:
                 algo.addItem(i18n.t(lab), userData=key)
@@ -2226,6 +2276,8 @@ class ActionItemWidget(QWidget):
                     widget.setValue(v)
                 elif isinstance(widget, QLineEdit):
                     widget.setText(str(v))
+                elif isinstance(widget, QCheckBox):
+                    widget.setChecked(bool(v))
                 elif isinstance(widget, NoFlickerComboBox):
                     if widget.itemData(widget.currentIndex()) is not None:
                         # resize algo combo: 用 userData 匹配
@@ -8013,6 +8065,13 @@ class MainWindow(QMainWindow):
             algo = p.get("algorithm") or "LANCZOS"
             size = ("%dx%d" % (w, h)) if (w and h) else (
                 (i18n.t("宽%d") % w) if w else ((i18n.t("高%d") % h) if h else i18n.t("自动")))
+            if (w or h) and not p.get("keep_aspect", True):
+                size += ", " + i18n.t("不保持比例")
+            mode = p.get("scale_mode", "any") or "any"
+            if mode != "any":
+                mode_lab = dict(processor.RESIZE_SCALE_MODES).get(mode)
+                if mode_lab:
+                    size += ", " + i18n.t(mode_lab)
             return "%s (%s, %s)" % (name, size, algo)
         if atype == "rotate":
             return "%s (%d°)" % (name, int(p.get("angle", 0) or 0))
@@ -11056,16 +11115,25 @@ class ActionParamDialog(QDialog):
         layout.addLayout(form)
 
         if action_type == "resize":
-            w = QSpinBox()
+            w = _AutoSizeSpinBox()
             w.setRange(0, 100000)
-            w.setSpecialValueText(i18n.t("自动(按比例)"))
-            h = QSpinBox()
+            w.lineEdit().setPlaceholderText(i18n.t("自动"))
+            h = _AutoSizeSpinBox()
             h.setRange(0, 100000)
-            h.setSpecialValueText(i18n.t("自动(按比例)"))
+            h.lineEdit().setPlaceholderText(i18n.t("自动"))
+            keep = QCheckBox(i18n.t("保持比例"))
+            keep.setChecked(True)
+            mode = NoFlickerComboBox()
+            for key, lab in processor.RESIZE_SCALE_MODES:
+                mode.addItem(i18n.t(lab), userData=key)
             form.addRow(i18n.t("目标宽度 (像素, 0=自动):"), w)
             form.addRow(i18n.t("目标高度 (像素, 0=自动):"), h)
+            form.addRow("", keep)
+            form.addRow(i18n.t("扩大/缩小"), mode)
             self._controls["width"] = (w, lambda: w.value())
             self._controls["height"] = (h, lambda: h.value())
+            self._controls["keep_aspect"] = (keep, lambda: keep.isChecked())
+            self._controls["scale_mode"] = (mode, lambda: mode.itemData(mode.currentIndex()))
         elif action_type == "rotate":
             a = QSpinBox()
             a.setRange(-360, 360)

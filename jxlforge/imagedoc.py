@@ -883,18 +883,8 @@ def apply_actions_imagedoc(doc, actions):
 
 
 def _nd_resize(doc, p):
-    tw = int(p.get("width", 0) or 0)
-    th = int(p.get("height", 0) or 0)
     iw, ih = doc.size
-    if tw <= 0 and th <= 0:
-        return doc
-    if tw <= 0:
-        tw = max(1, int(round(iw * (th / ih))))
-    elif th <= 0:
-        th = max(1, int(round(ih * (tw / iw))))
-    else:
-        ratio = min(tw / iw, th / ih)
-        tw, th = max(1, int(round(iw * ratio))), max(1, int(round(ih * ratio)))
+    tw, th = processor.resolve_resize_target(iw, ih, p)
     resample = _resolve_resample(p.get("algorithm"))
     # Pillow F 模式（32bit float 单通道）原生支持 LANCZOS/BICUBIC/... C 重采样
     chans = []
