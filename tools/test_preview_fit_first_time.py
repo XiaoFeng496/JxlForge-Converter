@@ -20,7 +20,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from PySide6.QtWidgets import QApplication
 from PySide6.QtGui import QPixmap, QColor
-from PySide6.QtCore import Qt
 
 app = QApplication.instance() or QApplication(sys.argv)
 
@@ -45,7 +44,6 @@ def make_scroll(w, h):
     pix = QPixmap(2560, 1440)
     pix.fill(QColor(128, 128, 128))
     scroll.set_pixmap(pix)
-    scroll._pixmap_item.setTransformationMode(Qt.SmoothTransformation)
     scroll.show()
     # 多 pump 几拍，让 offscreen 平台下 viewport 尺寸 settle 到最终值
     # （真实桌面环境 viewport 在 show 后即稳定，这里只是兼容 headless）。

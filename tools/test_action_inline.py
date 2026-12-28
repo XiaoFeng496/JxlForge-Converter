@@ -15,7 +15,7 @@
    - 阴影/高光（分别调整暗部/亮部系数）
 
 3) 调整大小支持选择重采样算法
-   - 9 个算法（LANCZOS/BICUBIC/BILINEAR/BOX/HAMMING/NEAREST）
+   - 9 个算法（LANCZOS1/LANCZOS2/LANCZOS[=Lanczos3]/LANCZOS4/BICUBIC/BILINEAR/BOX/HAMMING/NEAREST）
    - algorithm 字符串映射到 Pillow 的 Image.Resampling 枚举
    - 旧数据无 algorithm 键回退 LANCZOS
 """
@@ -87,7 +87,7 @@ check("默认展开（params_container 对父可见）",
 check("按钮在标题行（与 summary/checkbox 同行）",
       w.collapse_btn.parentWidget() is w)
 check("调整大小行有 algorithm combo", "algorithm" in w._param_widgets)
-check("algorithm 列表含 6 种", len(processor.RESIZE_ALGORITHMS) == 6)
+check("algorithm 列表含 9 种", len(processor.RESIZE_ALGORITHMS) == 9)
 
 # QGridLayout(2 列) 排版（替代 FlowLayout：PySide6 中 Python 派生 QLayout
 # 的 setGeometry 不会被 C++ 端 dispatch，导致 _do_layout 从不执行）
@@ -158,14 +158,17 @@ check("改 width 后 action 数据已更新",
       get_action(0)["params"]["width"] == 1024)
 # 改算法 → 写回 dict
 algo_combo = w._param_widgets["algorithm"]
+_algo_labels = [algo_combo.itemText(i) for i in range(algo_combo.count())]
+check("算法下拉含 Lanczos1/2/3/4",
+      all(x in _algo_labels for x in ("Lanczos1", "Lanczos2", "Lanczos3", "Lanczos4")))
 # 找 BICUBIC 索引
 bicubic_idx = next(i for i in range(algo_combo.count())
                    if algo_combo.itemData(i) == "BICUBIC")
 algo_combo.setCurrentIndex(bicubic_idx)
 check("改 algorithm 后 action 数据已更新",
       get_action(0)["params"]["algorithm"] == "BICUBIC")
-check("摘要包含算法名",
-      "BICUBIC" in w.summary_label.text())
+check("摘要包含算法显示名",
+      "Bicubic（双三次）" in w.summary_label.text())
 
 
 # --- 3) 新增 3 个动作能正确生成 inline 控件 ----------------------------

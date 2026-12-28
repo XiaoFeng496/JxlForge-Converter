@@ -212,15 +212,21 @@ check("模糊算法下拉被 cap 到 _PARAM_COMBO_REF_WIDTH",
 check("模糊算法下拉不是 setMinimumWidth 撑大（minW==0）",
       method_w.minimumWidth() == 0, "minW=%d" % method_w.minimumWidth())
 
-# --- 调整大小：算法下拉原标签 20+ 字符，sizeHint 234，是「撑宽」真凶 ---
+# --- 调整大小：算法下拉 cap 至少为自身 sizeHint（Lanczos3 需 126px，不能截断）---
 r_w, r_spin = _spin_max_of(win2, "resize", ["width", "height"])
 algo_w = r_w._param_widgets["algorithm"]
-check("调整大小算法下拉被 cap（不再 234 撑爆整列）",
-      algo_w.maximumWidth() == r_spin and algo_w.maximumWidth() < 234,
-      "maxW=%d spin_max=%d" % (algo_w.maximumWidth(), r_spin))
-check("调整大小算法下拉与同动作 SpinBox 等宽",
-      algo_w.maximumWidth() == r_spin,
-      "maxW=%d spin_max=%d" % (algo_w.maximumWidth(), r_spin))
+_algo_ref = max(r_spin, algo_w.sizeHint().width())
+check("调整大小算法下拉不被截断（maxW >= sizeHint 且 < 234）",
+      algo_w.maximumWidth() == _algo_ref
+      and algo_w.maximumWidth() >= algo_w.sizeHint().width()
+      and algo_w.maximumWidth() < 234,
+      "maxW=%d hint=%d spin_max=%d" % (
+          algo_w.maximumWidth(), algo_w.sizeHint().width(), r_spin))
+check("算法下拉宽度取 max(SpinBox 宽, 基准, 自身 sizeHint)",
+      algo_w.maximumWidth() == max(r_spin, main_window._PARAM_COMBO_REF_WIDTH,
+                                   algo_w.sizeHint().width()),
+      "maxW=%d spin_max=%d hint=%d" % (
+          algo_w.maximumWidth(), r_spin, algo_w.sizeHint().width()))
 
 # --- 水印：位置/颜色下拉，cap 后应与同动作 SpinBox 等宽（且 >= 基准 84）---
 wm_w, wm_spin = _spin_max_of(win2, "watermark", ["font_size", "opacity"])

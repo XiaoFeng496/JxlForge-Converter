@@ -63,6 +63,7 @@ from . import combo_switch
 from PySide6.QtCore import (
     QEvent,
     QPoint,
+    QPointF,
     QRect,
     QSize,
     Qt,
@@ -76,7 +77,6 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QAction,
-    QBrush,
     QColor,
     QPalette,
     QFontMetrics,
@@ -87,6 +87,7 @@ from PySide6.QtGui import (
     QImageReader,
     QPainter,
     QPixmap,
+    QTransform,
     QWheelEvent,
     QCursor,
     QMouseEvent,
@@ -102,9 +103,6 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QFrame,
-    QGraphicsPixmapItem,
-    QGraphicsScene,
-    QGraphicsView,
     QGroupBox,
     QGridLayout,
     QHBoxLayout,
@@ -1395,104 +1393,352 @@ class InputTableWidget(QTableWidget):
         painter.end()
 
 
-class PreviewScroll(QGraphicsView):
+class PreviewScroll(QWidget):
     """Image preview viewport: wheel zooms and left-drag pans.
 
-    Zoom is applied as a matrix transform on the view, NOT by re-rasterizing a
-    scaled QPixmap. The previous QLabel + ``scaled()`` approach rebuilt a
-    multi-thousand-pixel pixmap on every wheel tick, which stuttered on large
-    images; a transform-based zoom keeps any zoom level smooth because the
-    compositor handles the scaling. Left-drag panning is provided by Qt's
-    built-in ScrollHandDrag mode.
+    ⚠️ 为什么不用 ``QGraphicsView`` + ``QGraphicsPixmapItem``（2026-12-28 重写）：
+    旧实现用 view 矩阵变换缩放、由 ``QGraphicsPixmapItem`` 的 SmoothTransformation
+    做双线性重采样，带来两桩用户可见的毛病：
+
+    1. **高分辨率图缩小后锯齿/噪点**：``QGraphicsPixmapItem`` 的平滑只是 2×2
+       邻域双线性，缩小 2 倍以上时大量源像素被跳过（没有 mipmap / 面积平均），
+       噪点图与细线条出现锯齿、莫尔纹。
+    2. **拖动平移时噪点图"闪"**：view 每平移 1 逻辑像素，双线性采样的相位就变
+       一次，噪声图的每个像素都被重新加权 → 整幅噪点在拖动时持续闪动；高 DPI
+       （150%）下滚动步长还对应 1.5 设备像素，小数偏移让相位抖动更明显。
+
+    新实现自己掌握设备像素网格：
+
+    * 缩放比例 ``_scale`` 以「设备像素 / 源图像素」存储；缩小（<1）时用
+      ``QImage.scaled(SmoothTransformation)`` 做面积平均（Qt 的平滑缩小是
+      带权平均，棋盘格缩到 1/4 输出均值 127、零方差），并按当前比例生成设备
+      像素级的显示位图缓存；放大 / 1:1 直接最近邻画源图（保持硬像素）。
+    * 平移只改整数**设备像素**偏移；绘制缓存位图时 1 图像像素 ↔ 1 设备像素
+      原样拷贝，不做任何重采样 → 拖动时噪声稳定、不闪。
+    * ``WA_OpaquePaintEvent`` + 每次整视口重绘，避免"先擦背景再画图"的闪烁。
+    * 对外保留旧 API（set_pixmap / zoom / zoom_to_actual / fit / wheelEvent /
+      transform / scale / resetTransform），主窗口与既有测试无需改调用方式。
+      不再提供 QGraphicsView 的滚动条：拖动画布平移（与图片查看器一致），
+      视口也不再被滚动条吃掉 16px。
     """
+
+    _BG_COLOR = QColor(30, 30, 30)
+    #: 缩小态显示位图缓存上限（像素数，约 128MB ARGB）；超过则退回最近邻直绘。
+    _DISPLAY_MAX_PIXELS = 32_000_000
+    #: 源图单边超过它时先做一级平滑缩小并缓存，避免每次缩放（滚轮）都从 8K 起算。
+    _MIP_MAX_SIDE = 4096
 
     def __init__(self, parent_dialog):
         super().__init__(parent_dialog)
         self.dialog = parent_dialog
-        self.setBackgroundBrush(QBrush(QColor(30, 30, 30)))
-        self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
-        self.setResizeAnchor(QGraphicsView.AnchorUnderMouse)
-        self.setDragMode(QGraphicsView.ScrollHandDrag)
-        self.setCursor(Qt.OpenHandCursor)
-        self._scene = QGraphicsScene(self)
-        self.setScene(self._scene)
-        self._pixmap_item = None
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding,
+                           QSizePolicy.Policy.Expanding)
+        self.setFocusPolicy(Qt.FocusPolicy.WheelFocus)
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self._source = QImage()
+        self._base_img = None
+        self._display = None
+        self._display_dirty = True
+        #: 设备像素 / 源图像素。用「设备像素」做基准，拖动平移/绘制才能落在
+        #: 整数设备像素上（150% 缩放下 1 逻辑像素 = 1.5 设备像素，不是整数）。
+        self._scale = self._dpr()
+        #: 显示位图左上角在视口 **设备像素** 坐标里的整数偏移。
+        self._off_x = 0
+        self._off_y = 0
+        self._dragging = False
+        self._drag_pos = QPointF()
+        self._drag_off = (0, 0)
         self._fit_on_show = True
+        self._fit_retries = 0
 
-    def set_pixmap(self, pixmap):
-        self._scene.clear()
-        if pixmap.isNull():
-            self._pixmap_item = None
+    # ------------------------------------------------------------ 基础工具
+    def _dpr(self):
+        return float(self.devicePixelRatioF()) or 1.0
+
+    def viewport(self):
+        """兼容旧 ``QGraphicsView.viewport()`` API：本控件本身就是绘制视口。"""
+        return self
+
+    def sizeHint(self):
+        return QSize(480, 360)
+
+    def _display_dims(self, scale=None):
+        """当前缩放下的显示位图尺寸（设备像素，整数）。"""
+        if self._source.isNull():
+            return 0, 0
+        if scale is None:
+            scale = self._scale
+        w = max(1, int(round(self._source.width() * scale)))
+        h = max(1, int(round(self._source.height() * scale)))
+        return w, h
+
+    def _mark_display_dirty(self):
+        self._display = None
+        self._display_dirty = True
+
+    def _downscaled_base(self):
+        """源图超过 ``_MIP_MAX_SIDE`` 时生成并缓存一级平滑缩小底图。"""
+        src = self._source
+        if max(src.width(), src.height()) <= self._MIP_MAX_SIDE:
+            return src
+        if self._base_img is None:
+            if src.width() >= src.height():
+                w = self._MIP_MAX_SIDE
+                h = max(1, int(round(
+                    src.height() * self._MIP_MAX_SIDE / src.width())))
+            else:
+                h = self._MIP_MAX_SIDE
+                w = max(1, int(round(
+                    src.width() * self._MIP_MAX_SIDE / src.height())))
+            self._base_img = src.scaled(
+                w, h,
+                Qt.AspectRatioMode.IgnoreAspectRatio,
+                Qt.TransformationMode.SmoothTransformation)
+        return self._base_img
+
+    def _ensure_display(self):
+        """按需重建缩小态的显示位图（高质量面积平均，设备像素 1:1）。"""
+        if not self._display_dirty:
             return
-        self._pixmap_item = QGraphicsPixmapItem(pixmap)
-        self._pixmap_item.setTransformationMode(Qt.SmoothTransformation)
-        self._scene.addItem(self._pixmap_item)
-        self._scene.setSceneRect(self._pixmap_item.boundingRect())
+        self._display_dirty = False
+        self._display = None
+        if self._source.isNull():
+            return
+        # 放大 / 1:1：不缓存大图（高倍放大可能几百 MB），直接最近邻画源图。
+        if self._scale >= 1.0 - 1e-9:
+            return
+        disp_w, disp_h = self._display_dims()
+        if disp_w * disp_h > self._DISPLAY_MAX_PIXELS:
+            # 极端情形（8K 图缩到接近 1:1 但仍是缩小）：退回最近邻直绘防 OOM。
+            return
+        base = self._downscaled_base()
+        if disp_w > base.width() or disp_h > base.height():
+            # 目标比 mip 大（8K 图缩到 0.6~1.0 之间）→ 用源图保细节。
+            base = self._source
+        img = base.scaled(
+            disp_w, disp_h,
+            Qt.AspectRatioMode.IgnoreAspectRatio,
+            Qt.TransformationMode.SmoothTransformation)
+        # 标成当前 DPR：drawImage 时 1 图像像素 = 1 设备像素，不触发任何重采样。
+        img.setDevicePixelRatio(self._dpr())
+        self._display = img
 
-    def zoom(self, factor):
-        cur = self.transform().m11()
+    def _clamp_offset(self):
+        """把偏移限制在合法范围：图小于视口→居中；图大于视口→不露空白边。"""
+        if self._source.isNull():
+            self._off_x = self._off_y = 0
+            return
+        rect = self.viewport().rect()
+        if rect.width() <= 0 or rect.height() <= 0:
+            return
+        dpr = self._dpr()
+        vp_w = int(round(rect.width() * dpr))
+        vp_h = int(round(rect.height() * dpr))
+        disp_w, disp_h = self._display_dims()
+        if disp_w <= vp_w:
+            self._off_x = (vp_w - disp_w) // 2
+        else:
+            self._off_x = max(vp_w - disp_w, min(0, self._off_x))
+        if disp_h <= vp_h:
+            self._off_y = (vp_h - disp_h) // 2
+        else:
+            self._off_y = max(vp_h - disp_h, min(0, self._off_y))
+
+    def _center_offset(self):
+        rect = self.viewport().rect()
+        dpr = self._dpr()
+        vp_w = int(round(rect.width() * dpr))
+        vp_h = int(round(rect.height() * dpr))
+        disp_w, disp_h = self._display_dims()
+        self._off_x = (vp_w - disp_w) // 2
+        self._off_y = (vp_h - disp_h) // 2
+        self._clamp_offset()
+
+    # ------------------------------------------------------------ 公开 API
+    def set_pixmap(self, pixmap):
+        if pixmap is None or pixmap.isNull():
+            self._source = QImage()
+        elif isinstance(pixmap, QPixmap):
+            self._source = pixmap.toImage()
+        else:
+            self._source = QImage(pixmap)
+        if not self._source.isNull():
+            self._source.setDevicePixelRatio(1.0)
+        self._base_img = None
+        self._mark_display_dirty()
+        self._clamp_offset()
+        self.update()
+
+    # 兼容旧 QGraphicsView 的变换 API（测试与调用点用 transform().m11() 读缩放）
+    def transform(self):
+        m = self._scale / self._dpr()
+        t = QTransform()
+        t.scale(m, m)
+        return t
+
+    def resetTransform(self):
+        self._scale = self._dpr()      # 逻辑 1:1（m11 == 1.0）
+        self._mark_display_dirty()
+        self._clamp_offset()
+        self.update()
+
+    def scale(self, sx, sy=None):
+        """相对当前缩放再乘 ``sx``（对齐 QGraphicsView.scale 的调用语义）。"""
+        self._scale *= sx
+        self._mark_display_dirty()
+        self._clamp_offset()
+        self.update()
+
+    def _zoom_to_scale(self, new_scale, anchor):
+        old_scale = self._scale
+        if old_scale <= 0 or new_scale <= 0:
+            return
+        dpr = self._dpr()
+        ax = anchor.x() * dpr
+        ay = anchor.y() * dpr
+        # 锚点下的源图坐标在缩放前后保持不动（等价 AnchorUnderMouse）。
+        u = (ax - self._off_x) / old_scale
+        v = (ay - self._off_y) / old_scale
+        self._scale = new_scale
+        self._off_x = int(round(ax - u * new_scale))
+        self._off_y = int(round(ay - v * new_scale))
+        self._mark_display_dirty()
+        self._clamp_offset()
+        self.update()
+
+    def _center_anchor(self):
+        r = self.viewport().rect()
+        return QPointF(r.width() / 2.0, r.height() / 2.0)
+
+    def zoom(self, factor, anchor=None):
+        cur = self._scale / self._dpr()
         if cur * factor < 0.02 or cur * factor > 64:
             return
-        self.scale(factor, factor)
+        if anchor is None:
+            anchor = self._center_anchor()
+        self._zoom_to_scale(self._scale * factor, anchor)
 
     def zoom_to_actual(self):
         """Reset zoom to 100% (1 image pixel == 1 device pixel)."""
-        cur = self.transform().m11()
-        if cur > 0:
-            self.zoom(1.0 / cur)
+        if self._source.isNull():
+            return
+        self._zoom_to_scale(1.0, self._center_anchor())
 
     def fit(self):
-        if self._pixmap_item is None or not self.isVisible():
+        if self._source.isNull() or not self.isVisible():
             return
         vp = self.viewport()
-        if vp.width() <= 0 or vp.height() <= 0:
-            # 几何尚未就绪（刚 setVisible / 兄弟控件显隐导致布局未落定），
-            # 推迟到下一事件循环，拿到真实 viewport 尺寸再 fit，避免缩得过小。
+        rect = vp.rect()
+        if rect.width() <= 0 or rect.height() <= 0:
+            # 几何尚未就绪（刚 setVisible / 布局未落定）→ 下一拍再试。
             retries = getattr(self, "_fit_retries", 0)
             if retries < 8:
                 self._fit_retries = retries + 1
                 QTimer.singleShot(0, self.fit)
             return
         self._fit_retries = 0
-        # 关键：临时关闭滚动条，使 viewport 尺寸不受「当前缩放态滚动条」干扰。
-        # 否则放大时滚动条占宽/高，viewport 偏小，fit 基于偏小 viewport 缩得
-        # 「比窗口小一点点」且需再点一次才对。关掉后 viewport 即最终（最大）尺寸，
-        # 单次 resetTransform + scale 精确贴合，无需 processEvents（避免闪烁）。
-        # setScrollBarPolicy 同步触发 updateGeometries 重算 viewport 几何，
-        # 紧接其后的 viewport().rect() 已是「无滚动条」尺寸，不依赖事件循环，
-        # 故不会在中途 paint 出中间态（无闪烁）。
-        h_old = self.horizontalScrollBarPolicy()
-        v_old = self.verticalScrollBarPolicy()
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        pw = self._source.width()
+        ph = self._source.height()
+        if pw <= 0 or ph <= 0:
+            return
+        dpr = self._dpr()
+        # 逻辑缩放 s = min(vp_w/pw, vp_h/ph)；_scale 是设备像素/源像素。
+        s = min(rect.width() / pw, rect.height() / ph)
+        scale = s * dpr
+        # 四舍五入后若显示位图比视口多 1px，微调避免裁掉一条边（无滚动条可滚）。
+        vp_w = int(round(rect.width() * dpr))
+        vp_h = int(round(rect.height() * dpr))
+        disp_w, disp_h = self._display_dims(scale)
+        if disp_w > vp_w or disp_h > vp_h:
+            scale = min(vp_w / pw, vp_h / ph)
+        # 与旧实现保持同一调用序：先 resetTransform 再从 1:1 乘 scale，
+        # 重复调用 fit 结果一致（测试按 resetTransform 调用做断言）。
         self.resetTransform()
-        rect = self.viewport().rect()
-        if rect.width() > 0 and rect.height() > 0:
-            pix = self._pixmap_item.pixmap()
-            pw = pix.width()
-            ph = pix.height()
-            if pw > 0 and ph > 0:
-                # 直接按 viewport rect 算缩放（KeepAspectRatio 取 min 维度），
-                # 用 scale() 应用——比 fitInView 少一层隐式边距，图片精确贴合窗口。
-                s = min(rect.width() / pw, rect.height() / ph)
-                self.scale(s, s)
-        # 恢复滚动条策略：fit 后图 <= 无滚动条 viewport，不会触发滚动条，无副作用。
-        self.setHorizontalScrollBarPolicy(h_old)
-        self.setVerticalScrollBarPolicy(v_old)
+        self.scale(scale / dpr, scale / dpr)
+        self._center_offset()
         self._fit_on_show = False
+        self.update()
+
+    # ------------------------------------------------------------ 事件
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), self._BG_COLOR)
+        if not self._source.isNull():
+            self._ensure_display()
+            dpr = self._dpr()
+            if self._display is not None:
+                # 显示位图已按当前 DPR 生成、1 像素 = 1 设备像素：整数设备偏移
+                # 绘制是精确平移拷贝，不触发重采样 → 拖动零闪烁。
+                painter.drawImage(
+                    QPointF(self._off_x / dpr, self._off_y / dpr),
+                    self._display)
+            else:
+                # 无缓存（放大 / 1:1 / 超上限极端缩小）→ 最近邻直绘源图。
+                # 设备坐标映射：x_dev = off_x + u * disp_w / src_w；平移只改
+                # 整数 off_x，最近邻取样网格整体平移（平移不变），同样不闪。
+                disp_w, disp_h = self._display_dims()
+                painter.save()
+                painter.translate(self._off_x / dpr, self._off_y / dpr)
+                painter.scale(
+                    disp_w / (self._source.width() * dpr),
+                    disp_h / (self._source.height() * dpr))
+                painter.setRenderHint(
+                    QPainter.RenderHint.SmoothPixmapTransform, False)
+                painter.drawImage(0, 0, self._source)
+                painter.restore()
+        painter.end()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._clamp_offset()
+        self.update()
 
     def wheelEvent(self, event):
         # Zoom around the cursor; never scroll the view.
-        self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
         factor = 1.15 if event.angleDelta().y() > 0 else 1 / 1.15
-        self.zoom(factor)
+        self.zoom(factor, event.position())
         event.accept()
+
+    def mousePressEvent(self, event):
+        if (event.button() == Qt.MouseButton.LeftButton
+                and not self._source.isNull()):
+            self._dragging = True
+            self._drag_pos = event.position()
+            self._drag_off = (self._off_x, self._off_y)
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if (self._dragging
+                and event.buttons() & Qt.MouseButton.LeftButton):
+            delta = event.position() - self._drag_pos
+            dpr = self._dpr()
+            # 只落整数设备像素：拖动过程绝不出现半像素偏移（半像素会导致
+            # 任何重绘都重新采样一次 → 噪点图闪）。
+            self._off_x = self._drag_off[0] + int(round(delta.x() * dpr))
+            self._off_y = self._drag_off[1] + int(round(delta.y() * dpr))
+            self._clamp_offset()
+            self.update()
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self._dragging:
+            self._dragging = False
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     def showEvent(self, event):
         super().showEvent(event)
         if self._fit_on_show:
             # 延迟到下一事件循环再 fit：setVisible 触发的布局重算（resize）是异步
-            # 的，立即 fit 会拿到 0/旧的 viewport 尺寸，把图片缩得过小。
+            # 的，立即 fit 会拿到 0/旧的视口尺寸，把图片缩得过小。
             QTimer.singleShot(0, self.fit)
 
 
@@ -2044,8 +2290,10 @@ class ActionItemWidget(QWidget):
             algo.currentIndexChanged.connect(
                 lambda i, c=algo: self._emit("algorithm", c.itemData(i)))
             algo.setToolTip(i18n.t(
-                "重采样算法：LANCZOS 最平滑（默认），双三次/双线性适合通用缩放，"
-                "方框最快，汉明/最近邻适合缩小或保留硬边缘。"))
+                "重采样算法：Lanczos3 最平滑（默认），Lanczos1/2 更柔和、"
+                "Lanczos4 更锐利但边缘振铃更明显；Bicubic（双三次）/Bilinear（双线性）"
+                "适合通用缩放，Box（方框）最快，Hamming（汉明）/Nearest（最近邻）"
+                "适合缩小或保留硬边缘。"))
             self._add_param(layout, i18n.t("算法"), algo)
             widgets["algorithm"] = algo
         elif atype == "rotate":
@@ -2243,14 +2491,15 @@ class ActionItemWidget(QWidget):
             self._add_param(layout, i18n.t("算法"), method)
             widgets["method"] = method
 
-        # ── 统一约束下拉框宽度，使其与同动作的 SpinBox 对齐 ──
+        # ── 统一约束下拉框宽度，尽量与同动作的 SpinBox 对齐 ──
         # 根因：下拉项标签过长（如「调整大小·算法」原标签 "LANCZOS (高质量, 默认)"
         # 长达 20+ 字符）会把整列撑到 234px，比同动作 SpinBox(108) 宽一倍，
         # 用户报「带下拉框的动作都会撑宽」。这里把每个 NoFlickerComboBox 的
-        # 最大宽度钉到「同动作里最宽的 SpinBox 宽度」与基准宽度二者取大；下拉框
-        # 按 Preferred 策略会撑满该列 → 与 SpinBox 等宽，且绝不超出，即便标签
-        # 再长也不会把动作撑爆。基准 _PARAM_COMBO_REF_WIDTH=84 对应典型的 0–3.0
-        # 浮点框，保证没有 SpinBox 的下拉（理论不存在）也有合理下限。
+        # 最大宽度钉到「同动作里最宽的 SpinBox 宽度」与基准宽度二者取大，同时
+        # **不得小于下拉自身 sizeHint**（sizeHint 已含最长选项文字 + 边框 + 箭头；
+        # 否则如 Lanczos3 需要 126px 却被 cap 到 108px，文字/箭头被截断/裁边）。
+        # 下拉框按 Preferred 策略会撑满该列 → 与 SpinBox 等宽，且绝不超出。
+        # 基准 _PARAM_COMBO_REF_WIDTH=84 对应典型的 0–3.0 浮点框。
         # ⚠️ 用 setMaximumWidth（硬上界），不是 setMinimumWidth（只会撑大拦不住
         # 长标签）——之前踩过 setMinimumWidth 拦不住长标签的坑。
         _spin_max = 0
@@ -2260,7 +2509,9 @@ class ActionItemWidget(QWidget):
         _ref = max(_spin_max, _PARAM_COMBO_REF_WIDTH)
         for _w in widgets.values():
             if isinstance(_w, NoFlickerComboBox):
-                _w.setMaximumWidth(_ref)
+                # sizeHint 在 win11 样式下已含边框/箭头/最长项文字；低于它
+                # 就会把内容裁掉（文字显示不全或右边框缺失）。
+                _w.setMaximumWidth(max(_ref, _w.sizeHint().width()))
         return widgets
 
     def sync_from_action(self):
@@ -8063,6 +8314,10 @@ class MainWindow(QMainWindow):
         if atype == "resize":
             w, h = int(p.get("width", 0) or 0), int(p.get("height", 0) or 0)
             algo = p.get("algorithm") or "LANCZOS"
+            # 摘要显示与下拉一致的算法标签（如 Lanczos3 / Bicubic（双三次）），不能直接输出
+            # 内部 ID（LANCZOS / BICUBIC），否则标题和下拉选中的项对不上。
+            algo_lab = dict(processor.RESIZE_ALGORITHMS).get(algo)
+            algo_text = i18n.t(algo_lab) if algo_lab else str(algo)
             size = ("%dx%d" % (w, h)) if (w and h) else (
                 (i18n.t("宽%d") % w) if w else ((i18n.t("高%d") % h) if h else i18n.t("自动")))
             if (w or h) and not p.get("keep_aspect", True):
@@ -8072,7 +8327,7 @@ class MainWindow(QMainWindow):
                 mode_lab = dict(processor.RESIZE_SCALE_MODES).get(mode)
                 if mode_lab:
                     size += ", " + i18n.t(mode_lab)
-            return "%s (%s, %s)" % (name, size, algo)
+            return "%s (%s, %s)" % (name, size, algo_text)
         if atype == "rotate":
             return "%s (%d°)" % (name, int(p.get("angle", 0) or 0))
         if atype == "watermark":

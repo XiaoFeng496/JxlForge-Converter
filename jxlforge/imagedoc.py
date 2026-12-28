@@ -885,13 +885,19 @@ def apply_actions_imagedoc(doc, actions):
 def _nd_resize(doc, p):
     iw, ih = doc.size
     tw, th = processor.resolve_resize_target(iw, ih, p)
-    resample = _resolve_resample(p.get("algorithm"))
-    # Pillow F 模式（32bit float 单通道）原生支持 LANCZOS/BICUBIC/... C 重采样
-    chans = []
-    for c in range(doc.channels):
-        im_f = Image.fromarray(doc.data[:, :, c].astype(np.float32), mode="F")
-        chans.append(np.asarray(im_f.resize((tw, th), resample), dtype=np.float32))
-    out = np.stack(chans, axis=2)
+    order = processor._lanczos_order(p.get("algorithm"))
+    if order in (1, 2, 4):
+        # Pillow 没有 Lanczos1/2/4，复用 processor 的 numpy 可分离实现（float32 原值）
+        out = processor._lanczos_resize_np(
+            doc.data.astype(np.float32, copy=False), tw, th, order)
+    else:
+        resample = _resolve_resample(p.get("algorithm"))
+        # Pillow F 模式（32bit float 单通道）原生支持 LANCZOS/BICUBIC/... C 重采样
+        chans = []
+        for c in range(doc.channels):
+            im_f = Image.fromarray(doc.data[:, :, c].astype(np.float32), mode="F")
+            chans.append(np.asarray(im_f.resize((tw, th), resample), dtype=np.float32))
+        out = np.stack(chans, axis=2)
     return _doc_with_channels_all(doc, np.clip(out, 0.0, 1.0))
 
 
