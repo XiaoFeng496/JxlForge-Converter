@@ -135,16 +135,16 @@ check("保持比例位于扩大/缩小上方",
 idx_shrink = combo.findData("shrink_only")
 combo.setCurrentIndex(idx_shrink)
 check("选仅缩小写回动作数据", data()["params"]["scale_mode"] == "shrink_only")
-check("摘要标注「仅缩小」", "仅缩小" in row.summary_label.text(),
-      repr(row.summary_label.text()))
+check("标题只显示动作名（仅缩小）",
+      row.summary_label.text() == "调整大小", repr(row.summary_label.text()))
 combo.setCurrentIndex(combo.findData("enlarge_only"))
 check("选仅放大写回动作数据", data()["params"]["scale_mode"] == "enlarge_only")
-check("摘要标注「仅放大」", "仅放大" in row.summary_label.text(),
-      repr(row.summary_label.text()))
+check("标题只显示动作名（仅放大）",
+      row.summary_label.text() == "调整大小", repr(row.summary_label.text()))
 combo.setCurrentIndex(combo.findData("any"))
 check("选不限写回动作数据", data()["params"]["scale_mode"] == "any")
-check("不限时摘要不额外标注", "仅放大" not in row.summary_label.text()
-      and "仅缩小" not in row.summary_label.text())
+check("标题始终只显示动作名",
+      row.summary_label.text() == "调整大小", repr(row.summary_label.text()))
 
 row.action["params"]["scale_mode"] = "shrink_only"
 row.sync_from_action()

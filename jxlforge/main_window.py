@@ -8302,65 +8302,14 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(i18n.t("已添加动作：%s") % i18n.t(label))
 
     def _action_summary(self, action):
-        """Short human-readable summary of an action (shown in the list).
+        """动作列表标题只显示动作名，参数信息由下方 inline 参数区展示。
 
-        ⚠️ ``atype`` 是英文稳定 ID，只用于分支判断；显示一律用
-        ``name = i18n.t(processor.ACTION_LABELS[atype])``。
+        ⚠️ ``atype`` 是英文稳定 ID，只用于查表；显示一律用
+        ``i18n.t(processor.ACTION_LABELS[atype])``。
         旧配置读入时已由 ``migrate_legacy_actions`` 升级成英文 ID。
         """
         atype = action.get("type", "")
-        name = i18n.t(processor.ACTION_LABELS.get(atype, atype))
-        p = action.get("params", {}) or {}
-        if atype == "resize":
-            w, h = int(p.get("width", 0) or 0), int(p.get("height", 0) or 0)
-            algo = p.get("algorithm") or "LANCZOS"
-            # 摘要显示与下拉一致的算法标签（如 Lanczos3 / Bicubic（双三次）），不能直接输出
-            # 内部 ID（LANCZOS / BICUBIC），否则标题和下拉选中的项对不上。
-            algo_lab = dict(processor.RESIZE_ALGORITHMS).get(algo)
-            algo_text = i18n.t(algo_lab) if algo_lab else str(algo)
-            size = ("%dx%d" % (w, h)) if (w and h) else (
-                (i18n.t("宽%d") % w) if w else ((i18n.t("高%d") % h) if h else i18n.t("自动")))
-            if (w or h) and not p.get("keep_aspect", True):
-                size += ", " + i18n.t("不保持比例")
-            mode = p.get("scale_mode", "any") or "any"
-            if mode != "any":
-                mode_lab = dict(processor.RESIZE_SCALE_MODES).get(mode)
-                if mode_lab:
-                    size += ", " + i18n.t(mode_lab)
-            return "%s (%s, %s)" % (name, size, algo_text)
-        if atype == "rotate":
-            return "%s (%d°)" % (name, int(p.get("angle", 0) or 0))
-        if atype == "watermark":
-            return "%s (%s)" % (name, p.get("text", ""))
-        if atype in ("brightness", "contrast", "saturation", "vibrance"):
-            # 注意不能用 ``p.get("factor") or 1.0``：0.0（去色/全黑）是合法取值。
-            return "%s (%.2f)" % (name, float(p.get("factor", 1.0)))
-        if atype == "sharpen":
-            return "%s (%.1f)" % (name, float(p.get("factor", 1.0)))
-        if atype == "crop":
-            return "%s (%d,%d %dx%d)" % (
-                name, int(p.get("left", 0)), int(p.get("top", 0)),
-                int(p.get("width", 0)), int(p.get("height", 0)))
-        if atype == "normalize":
-            co = int(p.get("cutoff", 0) or 0)
-            return ("%s" % name) if co == 0 else ("%s (cutoff=%d‰)" % (name, co))
-        if atype == "exposure":
-            return "%s (%+.1f EV)" % (name, float(p.get("ev", 0.0) or 0.0))
-        if atype == "shadow_highlight":
-            return i18n.t("%s (影%.2f/亮%.2f)") % (
-                name, float(p.get("shadow", 1.0) or 1.0),
-                float(p.get("highlight", 1.0) or 1.0))
-        if atype == "blur":
-            mid = str(p.get("method") or "GAUSSIAN")
-            mlab = next((l for i, l in processor.BLUR_METHODS if i == mid), mid)
-            rad = float(p.get("radius", 2.0))
-            # 与 processor._blur / 半径控件同步：中值的核边长上限是 9，摘要
-            # 也按夹过的值显示，否则控件显示 9、摘要却写 r=40，一行里两个数
-            # 字对不上（手改 ini 的极端情况才会撞上，但显示必须自洽）。
-            if mid == "MEDIAN":
-                rad = min(rad, _BLUR_MEDIAN_MAX_RADIUS)
-            return "%s (r=%.1f, %s)" % (name, rad, i18n.t(mlab))
-        return name
+        return i18n.t(processor.ACTION_LABELS.get(atype, atype))
 
     def _collect_actions(self):
         """Return the ordered list of **enabled** action dicts (处理用)。

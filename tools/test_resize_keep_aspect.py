@@ -97,8 +97,8 @@ check("手动键入宽后虚字消失", pw["width"].text() == "800", repr(pw["wi
 check("键入宽写回动作数据", data()["params"]["width"] == 800)
 pw["keep_aspect"].setChecked(False)
 check("取消保持比例写回动作数据", data()["params"]["keep_aspect"] is False)
-check("摘要标注「不保持比例」", "不保持比例" in row.summary_label.text(),
-      repr(row.summary_label.text()))
+check("标题只显示动作名，不附带参数信息",
+      row.summary_label.text() == "调整大小", repr(row.summary_label.text()))
 pw["keep_aspect"].setChecked(True)
 check("重新勾选保持比例写回 True", data()["params"]["keep_aspect"] is True)
 

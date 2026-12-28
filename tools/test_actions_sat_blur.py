@@ -177,8 +177,8 @@ spin.setValue(0.0)
 check("factor=0 能写回 action dict（不被 or 吞掉）",
       it.data(Qt.UserRole)["params"]["factor"] == 0.0,
       str(it.data(Qt.UserRole)["params"]))
-check("摘要跟着变（0.00）",
-      "0.00" in w.summary_label.text(), w.summary_label.text())
+check("标题只显示动作名，不含参数数值",
+      w.summary_label.text() == "饱和度", w.summary_label.text())
 spin.setValue(1.5)
 check("factor=1.5 写回", it.data(Qt.UserRole)["params"]["factor"] == 1.5)
 
@@ -221,11 +221,10 @@ g_idx = next(i for i in range(mcombo.count())
              if mcombo.itemData(i) == "GAUSSIAN")
 mcombo.setCurrentIndex(g_idx)
 check("切回高斯后上限恢复", rad.maximum() == mw._BLUR_MAX_RADIUS)
-check("摘要含半径与滤波器名",
-      "9.0" in w3.summary_label.text() and "高斯" in w3.summary_label.text(),
-      w3.summary_label.text())
+check("标题只显示动作名，不含半径与滤波器名",
+      w3.summary_label.text() == "模糊", w3.summary_label.text())
 
-# 从配置载入「中值 + 半径 40」这种越界数据：控件与摘要都要按夹过的 9 显示
+# 从配置载入「中值 + 半径 40」这种越界数据：控件值按夹过的 9 显示
 # （PySide6 的 item.setData 是拷贝，测试里不能原地改 item 的 dict，
 #  必须走 _add_action_item 重新构造，与启动时读配置的路径一致）。
 it4 = win._add_action_item(
@@ -235,9 +234,8 @@ w4 = widget_of(it4)
 rad4 = w4._param_widgets["radius"]
 check("载入越界配置：半径上限收到 9", rad4.maximum() == 9.0, str(rad4.maximum()))
 check("载入越界配置：值被夹到 9", rad4.value() == 9.0, str(rad4.value()))
-check("载入越界配置：摘要也按 9 显示（不出现 r=40）",
-      "9.0" in w4.summary_label.text() and "40" not in w4.summary_label.text(),
-      w4.summary_label.text())
+check("载入越界配置：标题仍只显示动作名",
+      w4.summary_label.text() == "模糊", w4.summary_label.text())
 
 # --- 启用的动作能被 collect 到 ---
 enabled = [a["type"] for a in win._collect_actions()]

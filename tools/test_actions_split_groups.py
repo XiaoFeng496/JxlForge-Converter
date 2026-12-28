@@ -120,7 +120,7 @@ check("亮度项有 factor 控件", "factor" in w_b._param_widgets)
 w_b._param_widgets["factor"].setValue(1.25)
 check("亮度 factor 写回 action dict",
       it_b.data(Qt.UserRole)["params"]["factor"] == 1.25)
-check("亮度摘要含数值", "1.25" in w_b.summary_label.text(),
+check("标题只显示动作名，不含数值", w_b.summary_label.text() == "亮度",
       w_b.summary_label.text())
 it_c = add_action("contrast")
 w_c = win.action_list.itemWidget(it_c)

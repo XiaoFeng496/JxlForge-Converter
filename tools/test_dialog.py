@@ -35,40 +35,37 @@ check("MainWindow._action_summary", hasattr(mw.MainWindow, "_action_summary"))
 check("MainWindow._render_action_preview",
       hasattr(mw.MainWindow, "_render_action_preview"))
 
-# _action_summary logic (does not touch any Qt state, so a dummy self works).
+# _action_summary 只返回动作名，不拼接参数信息（参数在下方的 inline 区展示）。
 s = mw.MainWindow._action_summary
-check("summary resize WxH",
-      s(None, {"type": "resize", "params": {"width": 800, "height": 600}}) == "调整大小 (800x600, Lanczos3)")
+check("summary resize",
+      s(None, {"type": "resize", "params": {"width": 800, "height": 600}}) == "调整大小")
 check("summary resize width only",
-      s(None, {"type": "resize", "params": {"width": 100, "height": 0}}) == "调整大小 (宽100, Lanczos3)")
+      s(None, {"type": "resize", "params": {"width": 100, "height": 0}}) == "调整大小")
 check("summary rotate",
-      s(None, {"type": "rotate", "params": {"angle": 90}}) == "旋转 (90°)")
-check("summary resize 算法用显示名（非内部 ID）",
+      s(None, {"type": "rotate", "params": {"angle": 90}}) == "旋转")
+check("summary resize 不带算法显示名",
       s(None, {"type": "resize", "params": {"width": 50, "height": 50,
-                                          "algorithm": "BICUBIC"}}) == "调整大小 (50x50, Bicubic（双三次）)")
-check("summary resize Lanczos2/4 显示名",
-      s(None, {"type": "resize", "params": {"width": 50, "height": 50,
-                                          "algorithm": "LANCZOS2"}}) == "调整大小 (50x50, Lanczos2)"
+                                          "algorithm": "BICUBIC"}}) == "调整大小"
       and s(None, {"type": "resize", "params": {"width": 50, "height": 50,
-                                              "algorithm": "LANCZOS4"}}) == "调整大小 (50x50, Lanczos4)")
+                                              "algorithm": "LANCZOS2"}}) == "调整大小")
 check("summary watermark",
-      s(None, {"type": "watermark", "params": {"text": "ABC"}}) == "水印 (ABC)")
+      s(None, {"type": "watermark", "params": {"text": "ABC"}}) == "水印")
 check("summary brightness (拆分后的独立动作)",
-      s(None, {"type": "brightness", "params": {"factor": 1.2}}) == "亮度 (1.20)")
+      s(None, {"type": "brightness", "params": {"factor": 1.2}}) == "亮度")
 check("summary contrast (拆分后的独立动作)",
-      s(None, {"type": "contrast", "params": {"factor": 0.9}}) == "对比度 (0.90)")
+      s(None, {"type": "contrast", "params": {"factor": 0.9}}) == "对比度")
 check("summary sharpen",
-      s(None, {"type": "sharpen", "params": {"factor": 1.5}}) == "锐化 (1.5)")
+      s(None, {"type": "sharpen", "params": {"factor": 1.5}}) == "锐化")
 check("summary crop",
-      s(None, {"type": "crop", "params": {"left": 0, "top": 0, "width": 50, "height": 50}}) == "裁剪 (0,0 50x50)")
+      s(None, {"type": "crop", "params": {"left": 0, "top": 0, "width": 50, "height": 50}}) == "裁剪")
 check("summary normalize (cutoff=0)",
       s(None, {"type": "normalize", "params": {"cutoff": 0}}) == "规格化")
 check("summary normalize (cutoff=5)",
-      s(None, {"type": "normalize", "params": {"cutoff": 5}}) == "规格化 (cutoff=5‰)")
+      s(None, {"type": "normalize", "params": {"cutoff": 5}}) == "规格化")
 check("summary exposure +1",
-      s(None, {"type": "exposure", "params": {"ev": 1.0}}) == "曝光 (+1.0 EV)")
+      s(None, {"type": "exposure", "params": {"ev": 1.0}}) == "曝光")
 check("summary shadow/highlight",
-      s(None, {"type": "shadow_highlight", "params": {"shadow": 1.5, "highlight": 0.7}}) == "阴影/高光 (影1.50/亮0.70)")
+      s(None, {"type": "shadow_highlight", "params": {"shadow": 1.5, "highlight": 0.7}}) == "阴影/高光")
 
 # Best-effort: actually construct the dialog for every action type. This needs
 # a QApplication; on headless setups where that fails we skip rather than fail.

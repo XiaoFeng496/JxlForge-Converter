@@ -167,8 +167,8 @@ bicubic_idx = next(i for i in range(algo_combo.count())
 algo_combo.setCurrentIndex(bicubic_idx)
 check("改 algorithm 后 action 数据已更新",
       get_action(0)["params"]["algorithm"] == "BICUBIC")
-check("摘要包含算法显示名",
-      "Bicubic（双三次）" in w.summary_label.text())
+check("标题只显示动作名，不含参数信息",
+      w.summary_label.text() == "调整大小")
 
 
 # --- 3) 新增 3 个动作能正确生成 inline 控件 ----------------------------
