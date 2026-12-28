@@ -195,9 +195,16 @@ hint = fit_cbs[0]
 check("自动适应窗口 checkbox default checked", hint.isChecked() is True)
 parent_layout = hint.parent().layout()
 container_idx = parent_layout.indexOf(win.preview_msg_container)
-hint_idx = parent_layout.indexOf(hint)
-check("checkbox sits below preview_msg_container in layout (anchored to bottom)",
-      container_idx >= 0 and hint_idx > container_idx)
+# 「切换预览源后自动适应窗口」与缩放百分比同处底部一行（QHBoxLayout），
+# 该行整体排在 preview_msg_container 之后，保证贴底不被预览消息挤到中间。
+sub_layouts = [parent_layout.itemAt(i).layout()
+               for i in range(parent_layout.count())
+               if parent_layout.itemAt(i).layout() is not None]
+hint_row = next(l for l in sub_layouts if l.indexOf(hint) >= 0)
+hint_idx = parent_layout.indexOf(hint_row)
+check("checkbox row sits below preview_msg_container in layout (anchored to bottom)",
+      container_idx >= 0 and hint_idx > container_idx
+      and hint_row.indexOf(hint) == 0)
 # 旧提示文本必须已经移除
 from PySide6.QtWidgets import QLabel as _QL
 check("旧的「示意效果」提示已移除",

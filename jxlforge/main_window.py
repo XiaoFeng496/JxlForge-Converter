@@ -1396,6 +1396,8 @@ class InputTableWidget(QTableWidget):
 class PreviewScroll(QWidget):
     """Image preview viewport: wheel zooms and left-drag pans.
 
+    zoom_changed(float): 逻辑缩放倍率变化（1.0 = 100%），供缩放百分比显示同步。
+
     ⚠️ 为什么不用 ``QGraphicsView`` + ``QGraphicsPixmapItem``（2026-12-28 重写）：
     旧实现用 view 矩阵变换缩放、由 ``QGraphicsPixmapItem`` 的 SmoothTransformation
     做双线性重采样，带来两桩用户可见的毛病：
@@ -1427,6 +1429,11 @@ class PreviewScroll(QWidget):
     _DISPLAY_MAX_PIXELS = 32_000_000
     #: 源图单边超过它时先做一级平滑缩小并缓存，避免每次缩放（滚轮）都从 8K 起算。
     _MIP_MAX_SIDE = 4096
+    #: 手动缩放（按钮/滚轮）的逻辑倍率上下限：1600% / 2%。
+    _ZOOM_MIN = 0.02
+    _ZOOM_MAX = 16.0
+
+    zoom_changed = Signal(float)
 
     def __init__(self, parent_dialog):
         super().__init__(parent_dialog)
@@ -1569,6 +1576,7 @@ class PreviewScroll(QWidget):
         self._mark_display_dirty()
         self._clamp_offset()
         self.update()
+        self._emit_zoom_changed()
 
     # 兼容旧 QGraphicsView 的变换 API（测试与调用点用 transform().m11() 读缩放）
     def transform(self):
@@ -1577,11 +1585,16 @@ class PreviewScroll(QWidget):
         t.scale(m, m)
         return t
 
+    def _emit_zoom_changed(self):
+        """把当前逻辑缩放倍率（1.0 == 100%）同步给百分比显示。"""
+        self.zoom_changed.emit(self.transform().m11())
+
     def resetTransform(self):
         self._scale = self._dpr()      # 逻辑 1:1（m11 == 1.0）
         self._mark_display_dirty()
         self._clamp_offset()
         self.update()
+        self._emit_zoom_changed()
 
     def scale(self, sx, sy=None):
         """相对当前缩放再乘 ``sx``（对齐 QGraphicsView.scale 的调用语义）。"""
@@ -1589,6 +1602,7 @@ class PreviewScroll(QWidget):
         self._mark_display_dirty()
         self._clamp_offset()
         self.update()
+        self._emit_zoom_changed()
 
     def _zoom_to_scale(self, new_scale, anchor):
         old_scale = self._scale
@@ -1606,24 +1620,35 @@ class PreviewScroll(QWidget):
         self._mark_display_dirty()
         self._clamp_offset()
         self.update()
+        self._emit_zoom_changed()
 
     def _center_anchor(self):
         r = self.viewport().rect()
         return QPointF(r.width() / 2.0, r.height() / 2.0)
 
     def zoom(self, factor, anchor=None):
+        if factor <= 0:
+            return
         cur = self._scale / self._dpr()
-        if cur * factor < 0.02 or cur * factor > 64:
+        # 夹到 [2%, 1600%] 而非「越界即整次忽略」，这样滚轮/按钮能精确停在
+        # 1600%（不会因为接近上限的一步越过 16 被丢弃而永远够不到上限）。
+        target = min(self._ZOOM_MAX, max(self._ZOOM_MIN, cur * factor))
+        if abs(target - cur) < 1e-9:
             return
         if anchor is None:
             anchor = self._center_anchor()
-        self._zoom_to_scale(self._scale * factor, anchor)
+        self._zoom_to_scale(target * self._dpr(), anchor)
 
     def zoom_to_actual(self):
-        """Reset zoom to 100% (1 image pixel == 1 device pixel)."""
+        """Reset zoom to 100% (1 source pixel == 1 logical pixel).
+
+        ``_scale`` 的单位是「设备像素 / 源像素」，而对外逻辑倍率是
+        ``_scale / _dpr()``（见 ``transform()``）。所以 1:1 必须设成
+        ``_dpr()`` 而非 1.0；否则在 150% 缩放下会落到 1/1.5 ≈ 67%。
+        """
         if self._source.isNull():
             return
-        self._zoom_to_scale(1.0, self._center_anchor())
+        self._zoom_to_scale(self._dpr(), self._center_anchor())
 
     def fit(self):
         if self._source.isNull() or not self.isVisible():
@@ -1696,7 +1721,7 @@ class PreviewScroll(QWidget):
 
     def wheelEvent(self, event):
         # Zoom around the cursor; never scroll the view.
-        factor = 1.15 if event.angleDelta().y() > 0 else 1 / 1.15
+        factor = ZOOM_WHEEL_FACTOR if event.angleDelta().y() > 0 else 1 / ZOOM_WHEEL_FACTOR
         self.zoom(factor, event.position())
         event.accept()
 
@@ -1740,6 +1765,16 @@ class PreviewScroll(QWidget):
             # 延迟到下一事件循环再 fit：setVisible 触发的布局重算（resize）是异步
             # 的，立即 fit 会拿到 0/旧的视口尺寸，把图片缩得过小。
             QTimer.singleShot(0, self.fit)
+
+
+# 预览单次缩放倍率：滚轮 √2（两格 = 2×），按钮 √√2（四击 = 2×）。
+ZOOM_WHEEL_FACTOR = math.sqrt(2.0)
+ZOOM_BUTTON_FACTOR = math.sqrt(math.sqrt(2.0))
+
+
+def _zoom_percent_text(logical_scale):
+    """逻辑缩放倍率 → 百分比显示（1.0 → "100%"），最小显示 1%。"""
+    return "%d%%" % max(1, int(round(float(logical_scale) * 100)))
 
 
 class _PreviewLoader(QThread):
@@ -1824,11 +1859,16 @@ class PreviewDialog(QDialog):
         self.zoom_out_button = QPushButton(i18n.t("缩小 -"))
         self.zoom_actual_button = QPushButton("1:1")
         self.fit_button = QPushButton(i18n.t("适应窗口"))
+        self.zoom_label = QLabel("100%")
+        self.zoom_label.setMinimumWidth(48)
+        self.zoom_label.setAlignment(Qt.AlignCenter)
+        self.zoom_label.setToolTip(i18n.t("当前预览缩放比例"))
         self.close_button = QPushButton(i18n.t("关闭"))
         bar.addWidget(self.zoom_in_button)
         bar.addWidget(self.zoom_out_button)
         bar.addWidget(self.zoom_actual_button)
         bar.addWidget(self.fit_button)
+        bar.addWidget(self.zoom_label)
         bar.addStretch(1)
         bar.addWidget(self.close_button)
         root.addLayout(bar)
@@ -1860,12 +1900,16 @@ class PreviewDialog(QDialog):
             self.zoom_out_button.hide()
             self.zoom_actual_button.hide()
             self.fit_button.hide()
+            self.zoom_label.hide()
 
-        self.zoom_in_button.clicked.connect(lambda: self._zoom(1.2))
-        self.zoom_out_button.clicked.connect(lambda: self._zoom(1 / 1.2))
+        self.zoom_in_button.clicked.connect(lambda: self._zoom(ZOOM_BUTTON_FACTOR))
+        self.zoom_out_button.clicked.connect(lambda: self._zoom(1 / ZOOM_BUTTON_FACTOR))
         self.zoom_actual_button.clicked.connect(self._zoom_actual)
         self.fit_button.clicked.connect(self._fit)
         self.close_button.clicked.connect(self.close)
+
+    def _on_zoom_changed(self, logical_scale):
+        self.zoom_label.setText(_zoom_percent_text(logical_scale))
 
     # ------------------------------------------------------------------
     # 异步预览加载
@@ -1908,10 +1952,13 @@ class PreviewDialog(QDialog):
         # 里的 singleShot 也可能在 dialog 布局完成前触发）。fit() 内部对
         # viewport<=0 有重试兜底，双保险确保用最终尺寸 fit。
         QTimer.singleShot(0, self.scroll.fit)
+        self.scroll.zoom_changed.connect(self._on_zoom_changed)
+        self._on_zoom_changed(self.scroll.transform().m11())
         self.zoom_in_button.show()
         self.zoom_out_button.show()
         self.zoom_actual_button.show()
         self.fit_button.show()
+        self.zoom_label.show()
 
     def _on_preview_failed(self, path):
         if self._closed:
@@ -1925,6 +1972,7 @@ class PreviewDialog(QDialog):
         self.zoom_out_button.hide()
         self.zoom_actual_button.hide()
         self.fit_button.hide()
+        self.zoom_label.hide()
 
     def closeEvent(self, event):
         # 关闭时若后台解码仍在跑，置标志并请求线程退出；线程结束后自清理。
@@ -4312,7 +4360,19 @@ class MainWindow(QMainWindow):
         # 勾选状态即时持久化（toggled 首参是 checked，无需 _checked 守卫）。
         self.fit_on_source_change_check.toggled.connect(
             lambda _checked: self._save_fit_on_source_change())
-        right_layout.addWidget(self.fit_on_source_change_check)
+        # 「切换预览源后自动适应窗口」与当前缩放百分比同占底部一行：
+        # 复选框靠左，百分比靠右（与输入页双击预览窗口的百分比一致）。
+        source_row = QHBoxLayout()
+        source_row.addWidget(self.fit_on_source_change_check)
+        source_row.addStretch(1)
+        self.preview_zoom_label = QLabel(
+            _zoom_percent_text(self.preview_view.transform().m11()))
+        self.preview_zoom_label.setMinimumWidth(48)
+        self.preview_zoom_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.preview_zoom_label.setToolTip(i18n.t("当前预览缩放比例"))
+        source_row.addWidget(self.preview_zoom_label)
+        right_layout.addLayout(source_row)
+        self.preview_view.zoom_changed.connect(self._on_preview_zoom_changed)
 
         splitter.addWidget(right)
         # 默认左右 1:1 均分。setStretchFactor 只在各 widget 的 size hint 之外
@@ -4354,9 +4414,9 @@ class MainWindow(QMainWindow):
         self._param_change_timer = None
 
         self.zoom_in_button.clicked.connect(
-            lambda: self.preview_view.zoom(1.2))
+            lambda: self.preview_view.zoom(ZOOM_BUTTON_FACTOR))
         self.zoom_out_button.clicked.connect(
-            lambda: self.preview_view.zoom(1 / 1.2))
+            lambda: self.preview_view.zoom(1 / ZOOM_BUTTON_FACTOR))
         self.zoom_actual_button.clicked.connect(self._preview_actual)
         self.zoom_fit_button.clicked.connect(self.preview_view.fit)
         # Press-and-hold: press to peek the original (un-processed) image,
@@ -8690,6 +8750,9 @@ class MainWindow(QMainWindow):
 
     def _preview_actual(self):
         self.preview_view.zoom_to_actual()
+
+    def _on_preview_zoom_changed(self, logical_scale):
+        self.preview_zoom_label.setText(_zoom_percent_text(logical_scale))
 
     # ------------------------------------------------------------------
     # Output tab slots
