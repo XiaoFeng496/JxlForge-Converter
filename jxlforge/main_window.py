@@ -485,15 +485,16 @@ def _is_jpeg(path):
 def _jpeg_recon_action(src, hard_skip):
     """对单个 JXL 输入，按 JPEG 输出可行性返回拦截动作（供 _on_convert 调用）。
 
-    返回 ``'kept'``（可重建，正常转换）/ ``'skip'``（A 模式：直接跳过）/
-    ``'confirm'``（B 模式：留入 jobs，待弹一次确认后以解码重编码方式输出）。
+    返回 ``'kept'``（保留：可无损重建，或虽不可重建但由 JPEGLI 重编码）/
+    ``'skip'``（严格模式：仅保留可无损重建的 JXL，其余跳过）。
+    无法判定（``None``）不算可无损重建，严格模式下同样跳过。
     调用方已先判定 ``out_fmt == "jpg"`` 且 ``not custom_cmd`` 且输入为 ``.jxl``，
     此处只负责单文件的可行性分支。
     """
     recon = converter.is_lossless_jpeg_jxl(src)
-    if recon is not False:
+    if recon is True:
         return "kept"
-    return "skip" if hard_skip else "confirm"
+    return "skip" if hard_skip else "kept"
 
 
 def _move_to_recycle_bin(path):
@@ -5533,19 +5534,18 @@ class MainWindow(QMainWindow):
         self.adv_effort10_toggle.toggled.connect(self._on_adv_effort10_toggled)
         adv_params_layout.addWidget(self.adv_effort10_toggle)
 
-        # 子项（母开关关闭时一并置灰，且其 A 模式生效以母开关开启为前提）：
-        # JPEG 输出时遇到不可无损重建的 JXL 的处理。
-        # 关闭（默认）= B 模式：弹一次确认，由用户决定是否以解码重编码方式输出；
-        # 开启 = A 模式：直接跳过并在状态页记录，不弹确认。
+        # 子项（母开关关闭时一并置灰，且生效以母开关开启为前提）：
+        # JPEG 输出时是否严格只保留可无损重建的 JXL。
+        # 关闭（默认）：不可重建者解码后由 JPEGLI 重编码为 JPG，不弹确认；
+        # 开启：跳过所有无法比特级还原（或无法判定）的 JXL，并在状态页列出。
         self.jpeg_hard_skip_check = QCheckBox(
-            i18n.t("JPEG 输出：不可无损重建的 JXL 直接跳过（否则弹确认）")
+            i18n.t("JPEG 输出：仅保留可无损重建的 JXL")
         )
         self.jpeg_hard_skip_check.setToolTip(
-            i18n.t("输出格式为 JPEG 时，若某 JXL 无法通过 djxl 比特级还原为原始 JPG"
-            "（如非 JPEG 源编码、或重建数据已剥离），本开关决定处理方式：\n"
-            "• 勾选（A 模式）：直接跳过该文件并在状态页记录原因；\n"
-            "• 不勾选（默认，B 模式）：弹一次确认，由你决定是否以「解码为像素再重新"
-            "编码为 JPG」的方式输出（有损的二次压缩，画质会下降）。")
+            i18n.t("勾选后，JPEG 输出只处理能由 djxl 比特级还原为原 JPG 的 JXL，"
+            "其余文件跳过并在状态页列出。\n"
+            "不勾选（默认）：无法还原的 JXL 解码后由 JPEGLI 重新编码为 JPG；"
+            "可还原者仍优先比特级重建。")
         )
         self.jpeg_hard_skip_check.setChecked(False)
         self.jpeg_hard_skip_check.toggled.connect(self._on_jpeg_hard_skip_toggled)
@@ -5570,7 +5570,7 @@ class MainWindow(QMainWindow):
         # 保留原始扩展名：输出命名选项（非 cjxl 参数），独立于此「高级参数」母开关，
         # 始终可用、不随母开关置灰（它不是 cjxl 专家参数，只是输出文件命名行为）。
         # 默认关闭；开启后输出文件沿用输入扩展名。持久化复用 _save_jxl_output。
-        self.preserve_ext_check = QCheckBox(i18n.t("保留原始扩展名（输出沿用输入扩展名，不再强制 .jxl）"))
+        self.preserve_ext_check = QCheckBox(i18n.t("保留原始扩展名"))
         self.preserve_ext_check.setToolTip(
             i18n.t("开启后输出文件使用与输入相同的扩展名；关闭时用输出格式推导扩展名"
             "（如 .jxl / .png / .jpg）。若与「原文件夹 + 源文件带扩展名」组合导致"
@@ -6118,7 +6118,7 @@ class MainWindow(QMainWindow):
         self._save_conversion_settings()
 
     def _on_jpeg_hard_skip_toggled(self, _checked):
-        """「JPEG 输出不可重建 JXL 直接跳过」开关变化：仅持久化（拦截逻辑在
+        """「JPEG 输出：仅保留可无损重建的 JXL」开关变化：仅持久化（拦截逻辑在
         _on_convert 建 job 时按本开关即时生效，无需额外联动）。"""
         self._save_conversion_settings()
 
@@ -9704,9 +9704,7 @@ class MainWindow(QMainWindow):
         # files are skipped and reported in the status log.
         jobs = []
         skipped = []
-        skipped_jpg = []
         skipped_jpg_nonrecon = []
-        nonrecon_jpg = []
         out_fmt = self._current_output_format()
         # jpeg_hard_skip 是「启用高级参数」的子项：母开关关闭时即便此前勾选过也不生效。
         jpeg_hard_skip = bool(
@@ -9719,18 +9717,13 @@ class MainWindow(QMainWindow):
             if mode == "lossless_jpeg" and not _is_jpeg(src):
                 skipped.append(src)
                 continue
-            # JPEG 输出：JXL 且可无损重建时由 djxl 比特级还原原 JPG；其余输入
-            # （含非 JXL 及不可重建的 JXL）统一由 cjpegli 重新编码。
             # JPEG 输出 + 非自定义命令：校验该 JXL 是否能比特级重建为原 JPG。
-            # 不可重建者按开关决定：A 模式直接跳过；B 模式留入 jobs（将以解码
-            # 重编码方式输出），并在下方弹一次确认。
+            # 可重建者由 djxl 比特级还原；不可重建者按开关决定是否跳过，
+            # 不跳过则留入 jobs，由 cjpegli 重新编码（与其它输入一致）。
             if out_fmt == "jpg" and not custom_cmd and src.lower().endswith(".jxl"):
-                action = _jpeg_recon_action(src, jpeg_hard_skip)
-                if action == "skip":
+                if _jpeg_recon_action(src, jpeg_hard_skip) == "skip":
                     skipped_jpg_nonrecon.append(src)
                     continue
-                if action == "confirm":
-                    nonrecon_jpg.append(src)
             out_path = self._build_output_path(src)
             out_is_jxl = out_path.lower().endswith(".jxl")
             jobs.append((src, out_path, out_is_jxl))
@@ -9739,31 +9732,6 @@ class MainWindow(QMainWindow):
         # （jxlinfo 头解析远快于回退的 djxl 全解码校验，缺失会拖慢批量校验）。
         if out_fmt == "jpg" and not custom_cmd:
             self._maybe_prompt_jxlinfo()
-
-        # B 模式：存在不可重建 JXL 时弹一次确认；取消则中止整批转换。
-        if nonrecon_jpg and not jpeg_hard_skip:
-            n = len(nonrecon_jpg)
-            box = QMessageBox(self)
-            box.setIcon(QMessageBox.Question)
-            box.setWindowTitle(i18n.t("JPEG 输出质量提示"))
-            box.setText(
-                i18n.t("检测到 %d 个 JXL 无法通过 djxl 比特级还原为原始 JPG"
-                "（如非 JPEG 源编码、或重建数据已剥离）。\n\n"
-                "若继续，这些文件将以「解码为像素再重新编码为 JPG」的方式输出，"
-                "属于有损的二次压缩，画质会进一步下降。\n\n"
-                "是否继续？") % n
-            )
-            b_continue = box.addButton(i18n.t("继续"), QMessageBox.AcceptRole)
-            b_cancel = box.addButton(i18n.t("取消"), QMessageBox.RejectRole)
-            box.setDefaultButton(b_cancel)
-            box.setStandardButtons(QMessageBox.NoButton)
-            box.exec()
-            if box.clickedButton() is not b_continue:
-                self.statusBar().showMessage(i18n.t("已取消转换"))
-                self.log_edit.appendPlainText(
-                    i18n.t("已取消转换（用户拒绝将不可重建 JXL 以重编码方式输出为 JPG）。")
-                )
-                return
 
         # JPG 无损重编码模式：把被跳过的非 JPG 文件在状态中提示出来。
         if skipped:
@@ -9776,26 +9744,14 @@ class MainWindow(QMainWindow):
             )
             for s in skipped:
                 self.log_edit.appendPlainText("    - %s" % s)
-        # JPEG 输出格式：把被跳过的非 JXL 文件在状态中提示出来。
-        if skipped_jpg:
-            self.statusBar().showMessage(
-                i18n.t("已跳过 %d 个非 JXL 文件（JPEG 输出仅重建 JXL）") % len(skipped_jpg)
-            )
-            self.log_edit.appendPlainText(
-                i18n.t("提示：JPEG 输出格式仅支持 JXL 输入（无损 JPEG 转码的 JXL 可重建原图），"
-                "以下 %d 个非 JXL 文件已跳过：") % len(skipped_jpg)
-            )
-            for s in skipped_jpg:
-                self.log_edit.appendPlainText("    - %s" % s)
-        # A 模式跳过的不可重建 JXL：在状态中提示出来。
+        # 严格模式跳过的不可重建 JXL：在状态中提示出来。
         if skipped_jpg_nonrecon:
             self.statusBar().showMessage(
-                i18n.t("已跳过 %d 个不可重建 JXL（JPEG 输出，已开启直接跳过）")
-                % len(skipped_jpg_nonrecon)
+                i18n.t("已跳过 %d 个无法无损重建的 JXL") % len(skipped_jpg_nonrecon)
             )
             self.log_edit.appendPlainText(
-                i18n.t("提示：以下 %d 个 JXL 无法比特级重建为 JPG（已开启「直接跳过」），已跳过：")
-                % len(skipped_jpg_nonrecon)
+                i18n.t("提示：以下 %d 个 JXL 无法比特级重建为 JPG，"
+                "已按「仅保留可无损重建的 JXL」跳过：") % len(skipped_jpg_nonrecon)
             )
             for s in skipped_jpg_nonrecon:
                 self.log_edit.appendPlainText("    - %s" % s)

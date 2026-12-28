@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
-"""回归测试：JPEG 输出拦截（jxlinfo 检测 + 重建可行性 + A/B 开关）。
+"""回归测试：JPEG 输出拦截（jxlinfo 检测 + 重建可行性 + 严格保留开关）。
 
 覆盖：
 1. converter.find_jxlinfo 环境检测（返回路径或 None）。
 2. converter.is_lossless_jpeg_jxl：JPEG 重编码 JXL→True，PNG 源 JXL→False；
    jxlinfo 缺失时回退 djxl 仍能正确判定（清空缓存后强制重探测）。
-3. _jpeg_recon_action：kept / skip / confirm 三态
-   （A=直接跳过，B=弹确认；无法判定时放行 kept）。
+3. _jpeg_recon_action：kept / skip 二态
+   （严格模式仅保留 recon=True，其余含无法判定者一并跳过；默认模式一律放行
+   由 JPEGLI 重编码，不再弹确认）。
 4. 设置页开关 jpeg_hard_skip 经 QSettings 持久化往返。
 
 不启动真实转换；检测用真实 cjxl/djxl/jxlinfo（本机已装），GUI 拦截动作以
@@ -87,7 +88,7 @@ try:
         conv.find_jxlinfo = _orig_find
         conv._jpeg_recon_cache.clear()
 
-    # 4) _jpeg_recon_action 三态（monkeypatch 探测结果）。
+    # 4) _jpeg_recon_action 二态（monkeypatch 探测结果）。
     _orig_recon = conv.is_lossless_jpeg_jxl
 
     def _fake(val):
@@ -96,15 +97,17 @@ try:
         return f
 
     conv.is_lossless_jpeg_jxl = _fake(True)
-    check("recon=True → kept (A 模式)", _jpeg_recon_action("x.jxl", True) == "kept")
-    check("recon=True → kept (B 模式)", _jpeg_recon_action("x.jxl", False) == "kept")
+    check("recon=True → kept (严格模式)", _jpeg_recon_action("x.jxl", True) == "kept")
+    check("recon=True → kept (默认模式)", _jpeg_recon_action("x.jxl", False) == "kept")
     conv.is_lossless_jpeg_jxl = _fake(False)
-    check("recon=False, 硬跳过开 → skip (A)",
+    check("recon=False, 严格保留开 → skip",
           _jpeg_recon_action("x.jxl", True) == "skip")
-    check("recon=False, 硬跳过关 → confirm (B)",
-          _jpeg_recon_action("x.jxl", False) == "confirm")
+    check("recon=False, 严格保留关 → kept（JPEGLI 重编码，无弹确认）",
+          _jpeg_recon_action("x.jxl", False) == "kept")
     conv.is_lossless_jpeg_jxl = _fake(None)
-    check("recon=None → kept (无法判定放行)",
+    check("recon=None, 严格保留开 → skip（无法判定不算可重建）",
+          _jpeg_recon_action("x.jxl", True) == "skip")
+    check("recon=None, 严格保留关 → kept",
           _jpeg_recon_action("x.jxl", False) == "kept")
     conv.is_lossless_jpeg_jxl = _orig_recon
 

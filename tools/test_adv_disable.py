@@ -67,7 +67,7 @@ def main():
     txt = captured.get("text", "")
     check("弹窗含 每文件线程数 子项", "每文件线程数" in txt)
     check("弹窗含 effort 第 10 档 子项", "effort 第 10 档" in txt)
-    check("弹窗含 jpeg_hard_skip 子项(动态)", "不可无损重建" in txt)
+    check("弹窗含 jpeg_hard_skip 子项(动态)", "仅保留可无损重建的 JXL" in txt)
     check("弹窗无硬编码旧罗列", "影响并行进程数与 CPU 占用" not in txt)
 
     if failures:
