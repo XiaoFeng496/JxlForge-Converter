@@ -110,6 +110,28 @@ check("连续缩小精确停在 2%",
       and abs(s.transform().m11() - 0.02) < 1e-6, str(seen[-1]))
 s.zoom_to_actual()
 
+# --- 2d) 非刻度倍率（如 fit 结果）首次缩放先对准 √√2 刻度 ------------
+s._zoom_to_scale(0.473 * s._dpr(), s._center_anchor())  # fit 常见任意倍率
+check("起点 47.3% 不在刻度上", abs(s.transform().m11() - 0.473) < 1e-6)
+s.zoom(mw.ZOOM_BUTTON_FACTOR)
+check("首次放大吸附到 50%（2^-1），不额外乘步进",
+      abs(s.transform().m11() - 0.5) < 1e-6, str(s.transform().m11()))
+s.zoom(mw.ZOOM_BUTTON_FACTOR)
+check("对准后再放大按 √√2 步进",
+      abs(s.transform().m11() - 0.5 * mw.ZOOM_BUTTON_FACTOR) < 1e-6,
+      str(s.transform().m11()))
+s.zoom(mw.ZOOM_WHEEL_FACTOR)
+check("随后滚轮按 √2 步进（跨 2 格）",
+      abs(s.transform().m11() - 0.5 * mw.ZOOM_BUTTON_FACTOR
+          * mw.ZOOM_WHEEL_FACTOR) < 1e-6,
+      str(s.transform().m11()))
+s._zoom_to_scale(0.473 * s._dpr(), s._center_anchor())
+s.zoom(1 / mw.ZOOM_WHEEL_FACTOR)
+check("首次缩小向下吸附到 42.04%（2^-5/4）",
+      abs(s.transform().m11() - 2.0 ** (-5.0 / 4.0)) < 1e-6,
+      str(s.transform().m11()))
+s.zoom_to_actual()
+
 # --- 3) 动作页「切换预览源后自动适应窗口」行右侧百分比 ---------------
 win = mw.MainWindow()
 pv = win.preview_view

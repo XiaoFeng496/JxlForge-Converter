@@ -56,7 +56,9 @@ def make_scroll(w, h):
 scroll = make_scroll(900, 600)
 check("scroll visible", scroll.isVisible())
 
-# 先放大（模拟用户点过「放大 +」）
+# 先放大（模拟用户点过「放大 +」）；fit 后的倍率通常不在刻度网格上，
+# 首次 zoom 会先吸附刻度，故先回 1:1 再放大到 4×。
+scroll.zoom_to_actual()
 scroll.zoom(4.0)
 # 让 zoom 后的布局状态完全 settle（模拟用户稳定状态下点适应窗口）
 for _ in range(5):

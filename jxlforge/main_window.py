@@ -1626,13 +1626,32 @@ class PreviewScroll(QWidget):
         r = self.viewport().rect()
         return QPointF(r.width() / 2.0, r.height() / 2.0)
 
+    @classmethod
+    def _snap_to_zoom_grid(cls, cur, factor):
+        """不在 √√2 刻度网格上时，返回首次缩放应吸附到的刻度倍率，否则 None。
+
+        刻度为 2^(k/4)：按钮每次 ±1 格（√√2），滚轮 ±2 格（√2），
+        两套步进共享同一网格，混用也不会错位。``fit()`` 常落在任意倍率
+        （如 47.3%），此时首次放大/缩小先对齐到「不小于 / 不大于当前倍率」
+        的最近刻度，不额外乘一次 factor；之后每次才按倍率步进。
+        """
+        k = math.log2(cur) * 4.0
+        if abs(k - round(k)) < 1e-6:
+            return None
+        snapped_k = math.ceil(k) if factor > 1 else math.floor(k)
+        return min(cls._ZOOM_MAX, max(cls._ZOOM_MIN, 2.0 ** (snapped_k / 4.0)))
+
     def zoom(self, factor, anchor=None):
         if factor <= 0:
             return
         cur = self._scale / self._dpr()
-        # 夹到 [2%, 1600%] 而非「越界即整次忽略」，这样滚轮/按钮能精确停在
-        # 1600%（不会因为接近上限的一步越过 16 被丢弃而永远够不到上限）。
-        target = min(self._ZOOM_MAX, max(self._ZOOM_MIN, cur * factor))
+        snapped = self._snap_to_zoom_grid(cur, factor)
+        if snapped is not None:
+            target = snapped
+        else:
+            # 夹到 [2%, 1600%] 而非「越界即整次忽略」，这样滚轮/按钮能精确停在
+            # 1600%（不会因为接近上限的一步越过 16 被丢弃而永远够不到上限）。
+            target = min(self._ZOOM_MAX, max(self._ZOOM_MIN, cur * factor))
         if abs(target - cur) < 1e-9:
             return
         if anchor is None:
