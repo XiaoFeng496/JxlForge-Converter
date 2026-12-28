@@ -142,6 +142,51 @@ try:
           r.ok and warns == [] and len(enc_calls) == 1
           and enc_calls[0][0].endswith(".png") and len(tfiles) >= 1,
           (r.ok, warns, tfiles))
+    # 8. 方案 A：动图 + 动作 + 目标 JXL → 跳过动作，直接 native cjxl 并给警告
+    anim = os.path.join(tmpdir, "anim.gif")
+    fr = [Image.new("RGB", (8, 8), c) for c in ((255, 0, 0), (0, 255, 0))]
+    fr[0].save(anim, save_all=True, append_images=fr[1:], duration=100, loop=0)
+    enc_calls.clear()
+    warns = []
+    r = pipeline.convert_one(anim, os.path.join(tmpdir, "anim.jxl"), True,
+                             actions=[{"type": "brightness", "params": {"factor": 1.2}}],
+                             warnings=warns)
+    check("动图+动作→JXL：跳过动作直接 native 编码且产生跳过警告",
+          r.ok and len(enc_calls) == 1 and enc_calls[0][0] == anim
+          and r.path_taken == "native" and len(warns) == 1
+          and "跳过" in warns[0], (r.ok, enc_calls, warns, r.path_taken))
+    check("动图判定：多帧 GIF 为真，仅目标 JXL 触发跳过；静态 PNG 不触发",
+          pipeline.is_animated_image(anim)
+          and pipeline.should_skip_actions(anim, os.path.join(tmpdir, "x.jxl"))
+          and not pipeline.should_skip_actions(anim, os.path.join(tmpdir, "x.webp"))
+          and not pipeline.should_skip_actions(src8, os.path.join(tmpdir, "x.jxl")))
+    # 9. 动图且无 ICC + 关闭保留颜色配置 → native 例外，不经 Pillow 单帧中转
+    enc_calls.clear()
+    r = pipeline.convert_one(anim, os.path.join(tmpdir, "anim_noicc.jxl"), True,
+                             target_opts={"keep_icc": False})
+    check("动图无 ICC + 关闭保留颜色配置：native 直编 GIF（不丢帧）",
+          r.ok and len(enc_calls) == 1 and enc_calls[0][0] == anim
+          and r.path_taken == "native", (r.ok, enc_calls, r.path_taken))
+
+    # 带 ICC 的多帧 APNG、静态 PNG 仍须走 Pillow 中转剥 ICC
+    from PIL import ImageCms
+    apng_icc = os.path.join(tmpdir, "anim_icc.png")
+    icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    fr[0].save(apng_icc, save_all=True, append_images=fr[1:], duration=100,
+               loop=0, icc_profile=icc)
+    enc_calls.clear()
+    r = pipeline.convert_one(apng_icc, os.path.join(tmpdir, "anim_icc.jxl"), True,
+                             target_opts={"keep_icc": False})
+    check("带 ICC 的动图 + 关闭保留颜色配置：仍走 Pillow 中转",
+          r.ok and len(enc_calls) == 1 and enc_calls[0][0].endswith(".png")
+          and enc_calls[0][0] != apng_icc, (r.ok, enc_calls))
+
+    enc_calls.clear()
+    r = pipeline.convert_one(src8, os.path.join(tmpdir, "static_noicc.jxl"), True,
+                             target_opts={"keep_icc": False})
+    check("静态图 + 关闭保留颜色配置：仍走 Pillow 中转",
+          r.ok and len(enc_calls) == 1 and enc_calls[0][0].endswith(".png")
+          and enc_calls[0][0] != src8, (r.ok, enc_calls))
 finally:
     converter.encode = _real_enc
     converter.decode = _real_dec

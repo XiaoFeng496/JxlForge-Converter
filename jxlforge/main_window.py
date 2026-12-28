@@ -10959,9 +10959,15 @@ class ConvertWorker(QThread):
                     # 自定义命令模式：跳过 Pillow 动作与自动拼装，直接执行用户命令。
                     ok, message, tag = self._run_custom_command(src, out_path)
                 elif self.actions:
-                    ok, message, tag = self._process_with_actions(
-                        src, out_path, out_is_jxl, self.actions, tmp_files, warnings
-                    )
+                    if pipeline.should_skip_actions(src, out_path):
+                        warnings.append(pipeline.animated_actions_skip_warning())
+                        ok, message, tag = self._encode_source(
+                            src, out_path, tmp_files, warnings
+                        )
+                    else:
+                        ok, message, tag = self._process_with_actions(
+                            src, out_path, out_is_jxl, self.actions, tmp_files, warnings
+                        )
                 elif src.lower().endswith(".jxl"):
                     ok, message, tag = pipeline.convert_jxl_direct(
                         src, out_path, out_is_jxl,

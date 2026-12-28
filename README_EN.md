@@ -135,6 +135,7 @@ JxlForge-Converter/
 - No code signing.
 - JPEG XR (.jxr / HD Photo) is not supported: Pillow is not built with the corresponding decoder, adding the dependency has low benefit, so it is not included for now.
 - Multi-page TIFF only converts page 0 (remaining pages are ignored).
+- Animated images are only supported for GIF / APNG → JXL (encoded natively by cjxl, preserving frame delays and looping; edit actions are skipped with a notice). Converting to WebP / AVIF uses only frame 0; animated output is not supported. An APNG with an embedded ICC profile also falls back to a single frame when "Keep color profile" is turned off.
 - As this is my first project, there are inevitably some shortcomings. feedback via Issues is welcome.
 
 ---

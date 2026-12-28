@@ -64,6 +64,39 @@ def target_format(path, out_is_jxl=None):
     return "jxl"
 
 
+def is_animated_image(path):
+    """Return True iff ``path`` is a multi-frame image (GIF / APNG / animated WebP)."""
+    if not processor.AVAILABLE:
+        return False
+    try:
+        from PIL import Image
+        with Image.open(path) as im:
+            return bool(getattr(im, "is_animated", False)) or getattr(im, "n_frames", 1) > 1
+    except Exception:
+        return False
+
+
+def _has_icc_profile(path):
+    """Return True iff Pillow sees an embedded ICC profile in ``path``."""
+    if not processor.AVAILABLE:
+        return False
+    try:
+        from PIL import Image
+        with Image.open(path) as im:
+            return bool((im.info or {}).get("icc_profile"))
+    except Exception:
+        return False
+
+
+def should_skip_actions(src, out_path):
+    """动图 → JXL 时动作链只处理首帧，交给 cjxl 原生编码才能保住完整动画。"""
+    return target_format(out_path) == "jxl" and is_animated_image(src)
+
+
+def animated_actions_skip_warning():
+    return i18n.t("动图暂不支持编辑动作，已跳过所有动作并直接编码以保留完整动画。")
+
+
 def ensure_heif_opener():
     """注册 pi_heif 的 HEIF/HEIC opener；返回是否可用（结果缓存）。"""
     global _HEIF_OPENER_REGISTERED, _HEIF_PROBE_DONE
@@ -934,6 +967,14 @@ def convert_one(src, out_path, out_is_jxl, *, actions=None, custom_cmd=None,
         ok, msg, tag = run_custom_command(custom_cmd, src, out_path, priority=priority)
         return EncodeResult(ok, msg, tag, path_taken="custom")
     if actions:
+        if should_skip_actions(src, out_path):
+            if warnings is not None:
+                warnings.append(animated_actions_skip_warning())
+            return encode_source(
+                src, out_path, tmp_files, encode_kwargs=encode_kwargs,
+                warnings=warnings, stopped_fn=stopped_fn,
+                high_depth_policy=high_depth_policy, target_opts=target_opts,
+            )
         return process_with_actions(
             src, out_path, out_is_jxl, actions, tmp_files,
             decode_kwargs=decode_kwargs, encode_kwargs=encode_kwargs,
@@ -1201,6 +1242,11 @@ def encode_source(src, out_path, tmp_files, encode_kwargs=None, warnings=None,
                                  warnings=warnings, high_depth_policy=high_depth_policy,
                                  target_opts=target_opts)
     if not src_opts["keep_icc"] and processor.AVAILABLE:
+        # 动图且本身无 ICC：native cjxl 直接读可保住全部帧，无需 Pillow 单帧中转。
+        if is_animated_image(src) and not _has_icc_profile(src):
+            ok, message, tag = converter.encode(
+                src, out_path, **_jxl_encode_kwargs(encode_kwargs, src_opts))
+            return EncodeResult(ok, message, tag or "", path_taken="native")
         # cjxl 无法剥离输入已带 ICC：先经 Pillow 中转重写为无 ICC 的临时 PNG 再编码。
         return encode_via_pillow(src, out_path, tmp_files, encode_kwargs=encode_kwargs,
                                  warnings=warnings, high_depth_policy=high_depth_policy,
