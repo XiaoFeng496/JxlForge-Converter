@@ -650,5 +650,7 @@
   "仅缩小": "Shrink only",
   "仅放大": "Enlarge only",
   "缩放限制：不限 / 仅缩小（输出不超过原图）/ 仅放大（输出不小于原图）。": "Scale limit: Any / Shrink only (never larger than source) / Enlarge only (never smaller than source).",
-  "当前预览缩放比例": "Current preview zoom"
+  "当前预览缩放比例": "Current preview zoom",
+  "左": "Left",
+  "上": "Top"
 }

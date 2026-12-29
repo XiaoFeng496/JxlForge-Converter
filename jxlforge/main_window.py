@@ -2056,6 +2056,40 @@ class _AutoSizeSpinBox(QSpinBox):
         return super().validate(text, pos)
 
 
+class _ElidableSummaryLabel(QLabel):
+    """动作标题：窄面板下右侧省略号 + tooltip 全名，绝不撑出横向滚动条。
+
+    英文 "Shadows/Highlights" 等长动作名在默认窗口的紧凑动作列表里放不下；
+    QLabel 即使 wordWrap=True 仍以最长单词作为 minimumSizeHint，把
+    QListWidget 撑出横向滚动条。这里用 Ignored 水平策略让布局可任意压缩，
+    并在 resizeEvent 中做 elideText，保持单行高度不换行。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self._full_text = ""
+
+    def setText(self, text):
+        self._full_text = str(text)
+        self.setToolTip(self._full_text)
+        super().setText(self._full_text)
+        self._elide()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._elide()
+
+    def _elide(self):
+        if not self._full_text:
+            return
+        fm = QFontMetrics(self.font())
+        elided = fm.elidedText(self._full_text, Qt.ElideRight,
+                               max(1, self.width()))
+        if elided != self.text():
+            super().setText(elided)
+
+
 class ActionItemWidget(QWidget):
     """动作列表项的 widget：折叠按钮 + 勾选框 + 摘要 + inline 参数 + 紧凑按钮。
 
@@ -2103,8 +2137,7 @@ class ActionItemWidget(QWidget):
         self.enable_check.setToolTip(
             i18n.t("取消勾选可临时停用该动作（参数保留，不会被应用）"))
         top_row.addWidget(self.enable_check, 0, Qt.AlignVCenter)
-        self.summary_label = QLabel()
-        self.summary_label.setWordWrap(True)
+        self.summary_label = _ElidableSummaryLabel()
         if self.action:
             self.summary_label.setText(self._summary_text())
         top_row.addWidget(self.summary_label, stretch=1)
@@ -2153,7 +2186,8 @@ class ActionItemWidget(QWidget):
             Qt.RightArrow if self._collapsed else Qt.DownArrow)
         self.params_container.setVisible(not self._collapsed)
         if self.item is not None:
-            self.item.setSizeHint(self.sizeHint())
+            # 宽度交给 QListWidget 视口，只更新折叠后的高度
+            self.item.setSizeHint(QSize(0, self.sizeHint().height()))
 
     def _on_collapse_clicked(self):
         """折叠按钮点击：翻转折叠状态（非 checkable，按钮点击后自动弹起）。"""
@@ -2444,7 +2478,7 @@ class ActionItemWidget(QWidget):
             widgets["factor"] = f
         elif atype == "crop":
             for label, key in (
-                ("左", "left"), ("上", "top"),
+                (i18n.t("左"), "left"), (i18n.t("上"), "top"),
                 (i18n.t("宽"), "width"), (i18n.t("高"), "height"),
             ):
                 sp = QSpinBox()
@@ -2469,7 +2503,7 @@ class ActionItemWidget(QWidget):
             ev.setSuffix(" EV")
             ev.setToolTip(i18n.t("+1 EV = 亮度翻倍，-1 EV = 减半；0=不变"))
             ev.valueChanged.connect(lambda v, k="ev": self._emit(k, v))
-            self._add_param(layout, "曝光", ev)
+            self._add_param(layout, i18n.t("曝光"), ev)
             widgets["ev"] = ev
         elif atype == "shadow_highlight":
             s = QDoubleSpinBox()
@@ -2618,6 +2652,9 @@ class ActionListWidget(QListWidget):
         super().__init__()
         self.main_window = main_window
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        # 动作项的宽度完全交给视口（item.sizeHint 只给高度），英文长动作名
+        # （如 Shadows/Highlights）不应把列表撑出左右滚动条。
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         # 同 InputListWidget：保住圆角边框的四个角。
         _frame_preserving_viewport(self)
 
@@ -8267,7 +8304,9 @@ class MainWindow(QMainWindow):
             action, on_change=self._on_action_param_changed)
         # summary 由 ActionItemWidget 内部根据 action 派生；保留属性以便
         # 其他代码（move/refresh 路径）继续可读写。
-        item.setSizeHint(widget.sizeHint())
+        # 宽度交给 QListWidget 视口（0 表示自适应），只固定高度；否则英文长
+        # 动作名会把 item.sizeHint 宽度撑到 400+px，出现左右滚动条。
+        item.setSizeHint(QSize(0, widget.sizeHint().height()))
         if row is None or row < 0 or row >= self.action_list.count():
             self.action_list.addItem(item)
         else:
