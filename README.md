@@ -1,20 +1,12 @@
 # JxlForge Converter
 
-![License](https://img.shields.io/badge/License-GPL%20v3-blue.svg)
-
-![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-blue)
-
-![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-
-![Release](https://img.shields.io/github/v/release/XiaoFeng496/JxlForge-Converter?color=2ea44f\&label=release)
+![License](https://img.shields.io/badge/License-GPL%20v3-blue.svg) ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-blue) ![Python](https://img.shields.io/badge/python-3.10%2B-blue) [![Release](https://img.shields.io/github/v/release/XiaoFeng496/JxlForge-Converter?color=2ea44f&label=release)](../../releases/latest)
 
 把 PNG / JPEG / HEIC / AVIF 等 **18 种输入格式**批量转换为 **JPEG XL、JPEG、PNG、WebP、AVIF、BMP 六种输出格式**的 Windows 桌面工具，以 **JPEG XL 为旗舰格式**，支持链式图像处理、实时预览、高级参数调整与并行调度。
 
 底层以 **PySide6** 封装 [libjxl](https://github.com/libjxl/libjxl)、libjpegli、libwebp、libavif 官方命令行工具与 Pillow；发布版随包附带全部 9 个命令行工具与 VC 运行库，解压即用，无需另外安装引擎。
 
-|          |                      |                         |
-| -------- | -------------------- | ----------------------- |
-| **简体中文** | [繁體中文](README_TW.md) | [English](README_EN.md) |
+**简体中文** | [繁體中文](README_TW.md) | [English](README_EN.md)
 
 **[下载最新版 →](../../releases/latest)** · 免安装 · 解压即用 · 自带编解码引擎
 
