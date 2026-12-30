@@ -7,13 +7,14 @@ QWidget.grab()，所以图里的每一处文字/间距都是程序真实渲染�
 
 用法::
 
-    python tools/shot_readme.py                 # 中英各一套，输出到 docs/images/
+    python tools/shot_readme.py                 # 默认真机，中英繁三语，输出到 docs/images/
     python tools/shot_readme.py --lang zh_CN    # 只出中文
-    python tools/shot_readme.py --real          # 用真实窗口（默认 offscreen）
+    python tools/shot_readme.py --offscreen     # 无头调试（中文会渲染成方块，勿用于 README）
 
 坑位备注：
+  * 默认走真机：offscreen 下中文字体全渲染成方块，截图不可用于 README。
   * offscreen 下 isVisible() 恒 False、minimumWidth() 恒 0，但 grab() 走的是
-    QWidget::render()，不依赖合成器，所以抓图是有效的（本项目已实测）。
+    QWidget::render()，不依赖合成器，所以抓图本身是有效的（本项目已实测）。
   * 缩略图由 QThreadPool 异步产出，必须反复 processEvents 等它落盘，否则截图
     里输入列表是空的。这里固定等 --wait 秒（默认 3.5s）。
   * QSettings 必须重定向到临时目录：否则会把用户的真实 ini 覆盖成
@@ -26,13 +27,12 @@ import sys
 import tempfile
 import time
 
-# 必须在 import PySide6 之前设置平台插件。
-for _i, _a in enumerate(sys.argv):
-    if _a == "--real":
-        os.environ.pop("QT_QPA_PLATFORM", None)
-        break
-else:
+# 必须在 import PySide6 之前设置平台插件。默认真机（--real 仅为兼容保留），
+# 只有显式传 --offscreen 才切无头平台。
+if "--offscreen" in sys.argv and "--real" not in sys.argv:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+else:
+    os.environ.pop("QT_QPA_PLATFORM", None)
 
 _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO not in sys.path:
@@ -98,6 +98,10 @@ def capture(lang, out_dir, wait, size, tabs):
     mw.resize(*size)
     mw.show()
     _pump(app, 1.0)
+    # 以「一键 6×3 排版」的窗口大小为准（首 show 的 fit 也会覆盖 --size），
+    # 保证截图尺寸与用户点完一键排版后看到的窗口完全一致。
+    mw._on_fit_window()
+    _pump(app, 0.3)
 
     tmp = tempfile.mkdtemp(prefix="shots_")
     mw._add_input_paths(_make_samples(tmp))
@@ -137,7 +141,9 @@ def main():
                         help="要抓的标签页，逗号分隔：input,actions,output,status,settings；"
                              "默认只抓 README 用到的三页，传 all 抓全部")
     parser.add_argument("--real", action="store_true",
-                        help="用真实窗口抓图（默认 offscreen）")
+                        help="用真实窗口抓图（已是默认，仅保留兼容）")
+    parser.add_argument("--offscreen", action="store_true",
+                        help="用 offscreen 平台抓图（仅调试；中文会渲染成方块）")
     args = parser.parse_args()
 
     os.makedirs(args.out, exist_ok=True)

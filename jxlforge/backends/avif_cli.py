@@ -20,6 +20,16 @@ def find_tool(name):
     return tools.find_tool(name, windows_dirs=WINDOWS_DIRS)
 
 
+def get_version():
+    """返回 avifenc 的版本信息（去掉前缀 ``Version: ``）；失败返回 None。"""
+    line = tools.probe_version(find_tool("avifenc"), ["--version"])
+    if not line:
+        return None
+    if line.startswith("Version:"):
+        line = line[len("Version:"):].strip()
+    return line
+
+
 def build_args(input_path, output_path, quality=90, lossless=False, depth=8,
                speed=None, subsampling=None, jobs=None, yuv_range=None,
                progressive=False, ignore_exif=False, ignore_xmp=False,

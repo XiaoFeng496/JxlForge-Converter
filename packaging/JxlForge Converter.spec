@@ -9,6 +9,8 @@ REPO = os.path.normpath(os.path.join(SPECPATH, '..'))
 # 运行时数据目录（与代码同目录，i18n.py 通过 __file__ 定位）：
 # jxlforge/i18n/*.json 必须进包，否则语言下拉扫不到 en_US/zh_TW，英文界面失效。
 I18N_DIR = os.path.join(REPO, 'jxlforge', 'i18n')
+# 应用图标与源素材（main_window.py 按 __file__ 定位 assets/app.ico；spec 的 icon= 用它）
+ASSETS_DIR = os.path.join(REPO, 'jxlforge', 'assets')
 # 打包入口：与 spec 同目录的 _launch_app.py（真实常驻启动序列，run() 支持 --selftest）
 ENTRY = os.path.join(SPECPATH, '_launch_app.py')
 # 随包白名单 CLI 工具目录（由 packaging/stage_tools.py 构建前收集）：
@@ -71,6 +73,7 @@ a = Analysis(
     binaries=[],
     datas=[
         (I18N_DIR, 'jxlforge/i18n'),
+        (ASSETS_DIR, 'jxlforge/assets'),
         # 随包 CLI 工具（自带优先，PATH 兜底）：落到 _internal/jxlforge/bin/
         (VENDOR_BIN, 'jxlforge/bin'),
         # HEIC 解码能力自检资源：随包落入 <bundle>/jxlforge/test_assets/，
@@ -106,6 +109,7 @@ exe = EXE(
     [],
     exclude_binaries=True,
     name='JxlForge Converter',
+    icon=os.path.join(ASSETS_DIR, 'app.ico'),
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

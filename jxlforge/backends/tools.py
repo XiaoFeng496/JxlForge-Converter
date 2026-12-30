@@ -73,3 +73,22 @@ def find_tool(name, search_dirs=(), windows_dirs=()):
         if found:
             return found
     return None
+
+
+def probe_version(exe, args):
+    """运行 ``exe args`` 并返回首个非空输出行（版本横幅）；失败返回 None。"""
+    import subprocess
+
+    if not exe:
+        return None
+    try:
+        r = subprocess.run(
+            [exe] + list(args),
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, errors="replace", timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    lines = [ln.strip() for ln in (r.stdout or "").splitlines() if ln.strip()]
+    return lines[0] if lines else None

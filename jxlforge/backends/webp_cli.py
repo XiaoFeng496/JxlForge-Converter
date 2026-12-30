@@ -16,6 +16,11 @@ def find_tool(name):
     return tools.find_tool(name, windows_dirs=WINDOWS_DIRS)
 
 
+def get_version():
+    """返回 cwebp 的版本号（如 ``1.6.0``）；未找到或读取失败返回 None。"""
+    return tools.probe_version(find_tool("cwebp"), ["-version"])
+
+
 def build_args(input_path, output_path, quality=None, lossless=False,
                exact=True, method=None, metadata="all", preset=None,
                alpha_q=None, sharp_yuv=False, filter_strength=None,

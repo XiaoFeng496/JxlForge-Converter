@@ -3635,6 +3635,12 @@ class MainWindow(QMainWindow):
         super().__init__()
         # 品牌名不参与翻译：任何语言下都显示同一个名字，因此不走 i18n.t()。
         self.setWindowTitle("JxlForge Converter")
+        # 应用图标：源码态与打包态共用同一份 assets/app.ico（按 __file__ 定位，
+        # 打包后落在 _internal/jxlforge/assets/）；缺失时不阻断启动。
+        _icon_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                  "assets", "app.ico")
+        if os.path.isfile(_icon_path):
+            self.setWindowIcon(QIcon(_icon_path))
         self.resize(880, 640)
 
         # Windows animates menus into view (slide / fade). That entrance effect
@@ -6079,17 +6085,44 @@ class MainWindow(QMainWindow):
         djxl_path = converter.find_tool("djxl")
         cjxl_version = converter.get_cjxl_version() or missing
         djxl_version = converter.get_djxl_version() or missing
+        # 新输出格式的官方 CLI（JPEG/WebP/AVIF）与高位深动作链依赖的 numpy：
+        # 同样在构建时探测一次。cjpegli 没有版本输出入口（-h 首行是用法），
+        # 只显示「已找到 / 未检测到」；cwebp / avifenc 可读到版本号。
+        from . import imagedoc as _im
+        from .backends import avif_cli, jpegli_cli, webp_cli
+        numpy_ok = bool(getattr(_im, "NUMPY_AVAILABLE", False))
+        numpy_raw = getattr(_im.np, "__version__", None) if numpy_ok else None
+        numpy_version = numpy_raw if numpy_ok else missing
+        cjpegli_path = jpegli_cli.find_tool("cjpegli")
+        cjpegli_status = i18n.t("已找到") if cjpegli_path else missing
+        cwebp_path = webp_cli.find_tool("cwebp")
+        cwebp_raw = webp_cli.get_version() if cwebp_path else None
+        cwebp_version = cwebp_raw or missing
+        avifenc_path = avif_cli.find_tool("avifenc")
+        avifenc_raw = avif_cli.get_version() if avifenc_path else None
+        avifenc_version = avifenc_raw or missing
         project_url = "https://github.com/XiaoFeng496/JxlForge-Converter"
         # 显示文本去掉协议头，与用户手敲的地址条一致；跳转仍用完整 URL。
         project_host = project_url[len("https://"):]
 
-        # 与输入 / 操作 / 状态页完全同构：整页就是一个 QWidget + QVBoxLayout，
-        # 不套 QScrollArea、不动 autoFillBackground —— 内置透明链会自然透出
-        # QTabWidget 面板色，浅色 / 深色都自动跟随。此前这里额外包了一层
-        # ScrollArea 并反复开关 autoFillBackground，反而让本页成了六页里唯一
-        # 底色异常的页面（详见本方法末尾注释）。内容量固定且不长，无需滚动。
+        # 整页包进 QScrollArea，与输出页 / 设置页完全同构：系统信息与许可清单
+        # 增加后内容已高于默认窗口，裸 QWidget 会把窗口 minimumSize 整个撑大
+        # （自动检测的 QLabel 换行高度 + 13 行系统信息 + 10 行许可）。滚动区自身
+        # 不参与最小尺寸传导，超高时只在页内出现滚动条。
+        # 透明链与输出页一致（scroll / viewport / inner 全部关 autoFill，且
+        # inner 在 setWidget() 之后再关一次），透出 QTabWidget 面板色、自动
+        # 跟随浅色 / 深色主题，不写死任何颜色。
         widget = QWidget()
-        layout = QVBoxLayout(widget)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        scroll.setAutoFillBackground(False)
+        scroll.viewport().setAutoFillBackground(False)
+        self.about_scroll = scroll
+        inner = QWidget()
+        inner.setAutoFillBackground(False)
+        layout = QVBoxLayout(inner)
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(12)
 
@@ -6100,8 +6133,9 @@ class MainWindow(QMainWindow):
         title.setWordWrap(True)
         layout.addWidget(title)
         desc = QLabel(i18n.t(
-            "本程序是一个基于 cjxl / djxl 的 JPEG XL 图形界面封装，"
-            "以 GPL v3 许可证发布。"))
+            "本程序是一个基于 libjxl / jpegli / libwebp / libavif 官方命令行工具的"
+            "批量图像转换与压缩工具，支持 JPEG XL、JPEG、PNG、WebP、AVIF、BMP 输出"
+            "与链式图像处理，以 GPL v3 许可证发布。"))
         desc.setWordWrap(True)
         desc.setStyleSheet("color: #888; font-size: 11px;")
         layout.addWidget(desc)
@@ -6199,15 +6233,19 @@ class MainWindow(QMainWindow):
         _info_row(2, i18n.t("PySide6"), pyside6_version)
         _info_row(3, i18n.t("Qt"), qt_version)
         _info_row(4, i18n.t("Pillow"), pillow_version)
-        _info_row(5, i18n.t("cjxl"), cjxl_version)
-        _info_row(6, i18n.t("djxl"), djxl_version)
+        _info_row(5, i18n.t("numpy"), numpy_version)
+        _info_row(6, i18n.t("cjxl"), cjxl_version)
+        _info_row(7, i18n.t("djxl"), djxl_version)
+        _info_row(8, i18n.t("cjpegli"), cjpegli_status)
+        _info_row(9, i18n.t("cwebp"), cwebp_version)
+        _info_row(10, i18n.t("avifenc"), avifenc_version)
         # 不列 jxlinfo：它没有任何自报版本的入口（--version 会被当输入文件名，
         # 处理真实 JXL 时输出的首行同样不带 banner），界面上的版本号只能从
         # version.h / cjxl banner 借来，是推测值；且未安装 jxlinfo 时也会显示
         # 版本号，反而掩盖真相。它的存在与否只影响 JPEG 校验速度，排障时看
-        # 诊断快照里的 "jxlinfo path" 即可。
-        _info_row(7, i18n.t("操作系统"), platform.platform())
-        _info_row(8, i18n.t("界面语言"), i18n.current_language())
+        # 诊断快照里的 "jxlinfo path" 即可。cjpegli 同理，只报是否找到。
+        _info_row(11, i18n.t("操作系统"), platform.platform())
+        _info_row(12, i18n.t("界面语言"), i18n.current_language())
         sys_box.addLayout(info_grid)
 
         # ---- 第三方依赖与许可证 ----
@@ -6217,7 +6255,13 @@ class MainWindow(QMainWindow):
         licenses = QLabel(
             i18n.t("PySide6（Qt 6）：LGPL v3") + "\n"
             + i18n.t("Pillow：MIT-CMU / HPND") + "\n"
-            + i18n.t("libjxl（cjxl / djxl）：BSD 3-Clause") + "\n"
+            + i18n.t("numpy：BSD 3-Clause") + "\n"
+            + i18n.t("libjxl（cjxl / djxl / jxlinfo）：BSD 3-Clause") + "\n"
+            + i18n.t("libjpegli（cjpegli / djpegli）：BSD 3-Clause") + "\n"
+            + i18n.t("libwebp（cwebp / dwebp）：BSD 3-Clause") + "\n"
+            + i18n.t("libavif（avifenc / avifdec）：BSD 2-Clause") + "\n"
+            + i18n.t("pi-heif（可选，HEIC/HEIF 输入）：BSD 3-Clause") + "\n"
+            + i18n.t("send2trash / pywin32：BSD 3-Clause / PSF-2.0") + "\n"
             + i18n.t("JxlForge Converter：GPL v3"))
         licenses.setWordWrap(True)
         licenses.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -6237,13 +6281,21 @@ class MainWindow(QMainWindow):
             "Python %s" % (_sys.version.split()[0],),
             "PySide6 %s / Qt %s" % (pyside6_version, qt_version),
             "Pillow %s" % pillow_version,
-            "cjxl %s" % cjxl_version,
-            "djxl %s" % djxl_version,
+            # 诊断文本不翻译：缺失/不可用时统一写固定英文，保证各语言界面导出的
+            # 快照逐行一致。
+            "numpy %s" % ((numpy_raw if numpy_ok else None) or "not available",),
+            "cjxl %s" % (cjxl_version if cjxl_path else "not found",),
+            "djxl %s" % (djxl_version if djxl_path else "not found",),
+            "cwebp %s" % (cwebp_raw or "not found",),
+            "avifenc %s" % (avifenc_raw or "not found",),
             "cjxl path %s" % (cjxl_path or "not found",),
             "djxl path %s" % (djxl_path or "not found",),
             # jxlinfo 不在界面列（见上方说明），但排障要看它走的是哪一份，
             # 故诊断快照里仍记可执行文件路径。
             "jxlinfo path %s" % (converter.find_jxlinfo() or "not found",),
+            "cjpegli path %s" % (cjpegli_path or "not found",),
+            "cwebp path %s" % (cwebp_path or "not found",),
+            "avifenc path %s" % (avifenc_path or "not found",),
             "OS %s" % platform.platform(),
             "UI language %s" % i18n.current_language(),
         ]
@@ -6258,6 +6310,15 @@ class MainWindow(QMainWindow):
         layout.addLayout(btn_row)
 
         layout.addStretch(1)
+        scroll.setWidget(inner)
+        # QScrollArea.setWidget() 会把内容 widget 的 autoFillBackground 强制打开
+        # （默认填 Base 角色），从而盖住透明、造成本页变色。这里在 setWidget
+        # 之后再关掉它（与输出页 / 设置页同一处理），整条透明链透出 QTabWidget
+        # 面板色、跟随主题。
+        inner.setAutoFillBackground(False)
+        outer = QVBoxLayout(widget)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(scroll)
         return widget
 
     def _copy_diagnostic_info(self):

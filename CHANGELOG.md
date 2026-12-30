@@ -2,6 +2,42 @@
 
 本项目所有重要改动记录于此。格式参考 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [0.5.0] - 2026-12-29
+
+### 新增 / Added
+
+- **新增 JPEG / WebP / AVIF 官方 CLI 输出**：输出格式扩展为 JPEG XL、JPEG、PNG、WebP、AVIF、BMP 六种。JPEG 使用 cjpegli 编码（可无损还原的 JXL 优先走 djxl 还原），WebP 使用 cwebp，AVIF 使用 avifenc / avifdec；官方 CLI 缺失时自动回退 Pillow 并在状态页提示。各格式拥有独立的编码模式与高级参数面板，速度/质量控件随格式切换，不适用项按能力禁用或隐藏。打包版随包附带 cjxl / djxl / jxlinfo、cjpegli / djpegli、cwebp / dwebp、avifenc / avifdec 及 VC 运行库。
+- **统一「保留元数据」「保留颜色配置」开关**：对所有输出格式统一控制 EXIF / XMP / ICC 的保留与剥离；补齐 PNG 块级剥离、JPG APP1/APP2 注入与剥离，以及 Windows 版 cwebp 不支持的 WebP EXIF / XMP；JXL 容器 `--container` 改为默认勾选并显式传参。
+- **调整大小新增 Lanczos1 / Lanczos2 / Lanczos4**：重采样算法扩到 9 种（含 Bicubic、Bilinear、Box、Hamming、Nearest），Lanczos3 仍为默认；动作列表显示算法名称。
+- **16-bit 高位深动作链**：新增 ImageDoc 与高位深中转，PNG / TIFF / JXL 等高位深输入在启用编辑动作时保持原有位深（需 numpy）。
+- **预览重写为自绘视口**：缩放按设备像素比计算，缩小先做面积平均并缓存显示位图，平移只改变整数设备像素偏移，解决高分辨率图锯齿与噪点图拖动闪烁；1:1 对应 1 源像素 = 1 设备像素，缩放采用 √2 / √√2 刻度步进与 1600% 上限。
+- **自绘下拉框支持键盘首字母 / 前缀搜索**：输入字母快速定位选项，大小写不敏感，连续键入按前缀累积匹配。
+- **新增应用图标**：窗口、任务栏与 exe 文件统一采用蓝底白字「JXL」图标，随包附带多尺寸 ICO 与矢量源文件。
+
+### 变更 / Changed
+
+- **PySide6 升级并固定为 `~=6.12.1`（LTS）**；后端拆分为 `backends/jxl_cli`、`jpegli_cli`、`webp_cli`、`avif_cli`，转换路由集中到 `pipeline.py`。
+- **「编码结果更大时丢弃输出」扩展到所有输出格式**：JPEG / PNG / WebP / AVIF / BMP 与 JXL 一致生效。
+- **输出页选项区两列化与编码参数条件显隐**：选项区内部按 1:1 分配两列；「JPG 无损重编码」仅 JXL 输出显示；不支持压缩级别的格式（JPG / BMP）直接隐藏该控件，PNG 勾选「优化压缩 (optimize)」时压缩等级置灰失效（optimize 强制 `compress_level=9`）；WebP「目标文件大小」选中时质量条换为目标文件大小。
+- **JPEG 输出开关改为「仅保留可无损重建的 JXL」**：不可重建的输入默认由 JPEGLI 重编码；勾选后仅保留可比特级还原的 JXL，无法判定者一并跳过。
+- **「保留原始扩展名」标签名称更改**：标签去掉括号说明，解释留在 tooltip。
+- **调整大小动作支持「自动」占位、保持比例与扩大 / 缩小限制**；动作列表标题仅显示动作名，参数摘要留在动作行内。
+- **关于页按项目现状更新**：简介改为多格式转换与压缩工具；系统信息增加 numpy、cjpegli、cwebp、avifenc；许可证清单补充新后端与依赖；诊断信息同步记录新引擎路径与版本；整页改为与输出页 / 设置页同构的可滚动布局以容纳新增内容。
+
+### 修复 / Fixed
+
+- **动图转 JXL 保留完整动画**：启用编辑动作时跳过动作并提示；关闭「保留颜色配置」且动图无 ICC 时由 cjxl 原生编码。
+- **参数区下拉框完整显示选项与边框**：宽度按各下拉框内容自适应，Lanczos3 等长选项及 Windows 11 样式右侧圆角均完整可见。
+
+### 构建 / Build
+
+- **新增随包工具收集脚本 `packaging/stage_tools.py`**：构建前统一收集 cjxl / djxl / jxlinfo、cjpegli / djpegli、cwebp / dwebp、avifenc / avifdec 与 `VCRUNTIME140(.1).dll` 到 `packaging/vendor_bin`，spec 构建时校验目录完整，保证打包版脱离本机 PATH 与系统 VC 运行库也能运行。
+- **Qt 版本门禁适配 PySide6 6.12**：`check_qt_versions.py` 排除 6.12 元包自动带入的 PySide6-PDF / PySide6-WebEngine（其 DLL 的 PE 版本编成 6.140.0，非混装），避免误报；`--selftest` 增加冻结版 numpy 与 9 个随包 CLI 的存在 / 可启动探测。
+
+### 文档 / Docs
+
+- README 补充动图限制说明，并将建议的 libjxl 版本由 v0.12.0 更新到 v0.13.0；新增 `tools/test_metadata_unified.py`、`tools/test_combo_keyboard_search.py`、`tools/test_preview_render_quality.py`、`tools/test_resize_lanczos.py` 等回归测试。
+
 ## [0.4.0] - 2026-10-31
 
 ### 升级须知 / Breaking
