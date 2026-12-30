@@ -4451,7 +4451,8 @@ class MainWindow(QMainWindow):
         self._preview_mode = "processed"
         self._preview_original_pixmap = None
         self._preview_processed_pixmap = None
-        self.preview_view.setVisible(False)
+        self._set_action_preview_visible(False)
+        self.preview_zoom_label.setVisible(False)
         # 动作页预览异步状态：解码（djxl/Pillow）+ apply_actions 全部在子线程
         # 完成，主线程只做 QPixmap.fromImage 回填，杜绝大图切换标签/选源时 GUI
         # 冻结（与输入页缩略图/尺寸卡顿同源）。epoch 令牌丢弃过期结果。
@@ -8617,6 +8618,15 @@ class MainWindow(QMainWindow):
         data = img.tobytes("raw", "RGBA")
         return QImage(data, img.width, img.height, QImage.Format_RGBA8888)
 
+    def _set_action_preview_visible(self, visible):
+        """同步动作页预览视图与缩放百分比的显隐。
+
+        无图 / 加载中 / 预览失败时预览视图隐藏，百分比是「当前预览图」的
+        缩放信息，此时一并隐藏；所有显隐切换点统一走这里，避免漏同步。
+        """
+        self.preview_view.setVisible(visible)
+        self.preview_zoom_label.setVisible(visible)
+
     def _render_action_preview(self, fit=True):
         """刷新动作预览（异步）。
 
@@ -8631,7 +8641,7 @@ class MainWindow(QMainWindow):
         path = self._current_preview_source()
         self._cancel_preview_loading_hint()
         if path is None:
-            self.preview_view.setVisible(False)
+            self._set_action_preview_visible(False)
             # 必须重置文本：否则若此前进入过「加载中」状态（文本已被改写成
             # "预览加载中…"），此处只隐藏 preview_view、显示 preview_msg 却
             # 保留了旧文本，清空输入后再回动作页就会一直显示「加载中」。
@@ -8673,7 +8683,7 @@ class MainWindow(QMainWindow):
             # 当前无图可留（首次进入 / 上次失败 / 清空后重新添加）：必须给出
             # 即时反馈，否则预览区会长时间空白。
             self._preview_fit_deferred = True
-            self.preview_view.setVisible(False)
+            self._set_action_preview_visible(False)
             self.preview_msg.setText(i18n.t("预览加载中…"))
             self.preview_msg.setVisible(True)
             self.preview_msg_container.setVisible(True)
@@ -8697,7 +8707,7 @@ class MainWindow(QMainWindow):
         if not self._action_preview_busy:
             return  # 已在阈值内回填，无需提示（也就不会闪）
         self._preview_fit_deferred = True
-        self.preview_view.setVisible(False)
+        self._set_action_preview_visible(False)
         self.preview_msg.setText(i18n.t("预览加载中…"))
         self.preview_msg.setVisible(True)
         self.preview_msg_container.setVisible(True)
@@ -8736,7 +8746,7 @@ class MainWindow(QMainWindow):
                     full = os.path.abspath(path) + os.sep
                     err_text = err_text.replace(full, "")
                     err_text = err_text.replace(path, os.path.basename(path))
-                self.preview_view.setVisible(False)
+                self._set_action_preview_visible(False)
                 self.preview_msg.setText(i18n.t("预览失败：%s") % err_text)
                 self.preview_msg.setVisible(True)
                 self.preview_msg_container.setVisible(True)
@@ -8754,7 +8764,7 @@ class MainWindow(QMainWindow):
                 self._preview_fit_deferred = True
                 # 先让视图可见、隐藏提示容器（两者均占 stretch=1），再回填并
                 # fit：否则 fit 时 preview_msg_container 仍可见会抢走一半高度。
-                self.preview_view.setVisible(True)
+                self._set_action_preview_visible(True)
                 self.preview_msg.setVisible(False)
                 self.preview_msg_container.setVisible(False)
             # fit 标志来自 _render_action_preview(fit=...)：图源切换/首次加载

@@ -164,13 +164,20 @@ check("动作页点击「放大」按钮一次为 √√2×（119%）",
       repr(badge.text()))
 win.show()
 win.tabs.setCurrentIndex(win._actions_tab_index)
-pv.setVisible(True)
 app.processEvents()
-check("预览区可见时百分比可见", badge.isVisible())
-pv.setVisible(False)
+check("动作页无图时百分比隐藏", not badge.isVisible())
+win._set_action_preview_visible(True)
 app.processEvents()
-check("预览区隐藏时百分比仍随底部行可见", badge.isVisible())
-pv.setVisible(True)
+check("预览视图显示图片后百分比可见", badge.isVisible())
+win._set_action_preview_visible(False)
+app.processEvents()
+check("预览视图隐藏后百分比同步隐藏", not badge.isVisible())
+win._set_action_preview_visible(True)
+win._action_preview_busy = True
+win._show_preview_loading()
+app.processEvents()
+check("加载中状态百分比隐藏", not badge.isVisible())
+win._action_preview_busy = False
 
 # --- 4) 输入页双击预览窗口的「适应窗口」右侧百分比 -------------------
 dlg = mw.PreviewDialog("dummy.png", win)
